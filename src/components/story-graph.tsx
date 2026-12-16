@@ -1,0 +1,1179 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Button } from "@appica/ui-react/button";
+import { Chip } from "@appica/ui-react/chip";
+import { Field, FieldLabel } from "@appica/ui-react/field";
+import { Input } from "@appica/ui-react/input";
+import { ScrollArea } from "@appica/ui-react/scroll-area";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@appica/ui-react/select";
+import { Separator } from "@appica/ui-react/separator";
+import {
+  ArrowRight,
+  Focus2,
+  LayoutGrid,
+  Link,
+  List,
+  Network,
+  Plus,
+  Search,
+  Trash,
+  X,
+} from "@appica/icons-react";
+import {
+  getEntityAppearingScenes,
+  getEntityLabel,
+  getEntityRelations,
+  getEntityTypeStyle,
+  nextId,
+  propertyText,
+} from "../lib/screenplay-helpers";
+import type { TouchedTarget } from "../types/api";
+import type {
+  ScreenplayDocument,
+  ScreenplayEntity,
+  ScreenplayRelation,
+} from "../types/screenplay";
+import { PropertiesEditor } from "./properties-editor";
+
+interface StoryGraphProps {
+  screenplay: ScreenplayDocument;
+  onChange: (next: ScreenplayDocument) => void;
+  selectedEntityId: string | null;
+  selectedRelationId: string | null;
+  onSelectEntity: (id: string | null) => void;
+  onSelectRelation: (id: string | null) => void;
+  onJumpToScene: (sceneId: string) => void;
+  touched?: TouchedTarget | null;
+}
+
+interface NodePos {
+  x: number;
+  y: number;
+}
+
+const CANVAS_W = 860;
+const CANVAS_H = 560;
+
+function computeInitialLayout(
+  entities: ScreenplayEntity[],
+  relations: ScreenplayRelation[],
+): Record<string, NodePos> {
+  const positions: Record<string, NodePos> = {};
+  if (entities.length === 0) return positions;
+
+  const groups = new Map<string, ScreenplayEntity[]>();
+  for (const entity of entities) {
+    const key = entity.type.trim() || "entity";
+    const list = groups.get(key) ?? [];
+    list.push(entity);
+    groups.set(key, list);
+  }
+
+  const groupKeys = Array.from(groups.keys());
+  const cx = CANVAS_W / 2;
+  const cy = CANVAS_H / 2;
+
+  if (entities.length === 1) {
+    positions[entities[0].id] = { x: cx, y: cy };
+    return positions;
+  }
+
+  const outerRx = groupKeys.length > 1 ? 255 : 0;
+  const outerRy = groupKeys.length > 1 ? 165 : 0;
+
+  groupKeys.forEach((key, gIdx) => {
+    const members = groups.get(key) ?? [];
+    const groupAngle = (gIdx / groupKeys.length) * Math.PI * 2 - Math.PI / 2;
+    const gx = cx + Math.cos(groupAngle) * outerRx;
+    const gy = cy + Math.sin(groupAngle) * outerRy;
+
+    if (members.length === 1) {
+      positions[members[0].id] = { x: gx, y: gy };
+      return;
+    }
+
+    const innerR = Math.min(130, 52 + members.length * 14);
+    members.forEach((entity, mIdx) => {
+      const a = groupAngle + (mIdx / members.length) * Math.PI * 2;
+      positions[entity.id] = {
+        x: gx + Math.cos(a) * innerR,
+        y: gy + Math.sin(a) * (innerR * 0.78),
+      };
+    });
+  });
+
+  // Light deterministic relaxation so connected dots pull cleanly without overlap
+  const ids = entities.map((e) => e.id);
+  for (let step = 0; step < 36; step++) {
+    const forces: Record<string, NodePos> = {};
+    for (const id of ids) forces[id] = { x: 0, y: 0 };
+
+    for (let i = 0; i < ids.length; i++) {
+      for (let j = i + 1; j < ids.length; j++) {
+        const a = positions[ids[i]];
+        const b = positions[ids[j]];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const dist = Math.hypot(dx, dy) || 1;
+        const minDist = 148;
+        if (dist < minDist) {
+          const push = ((minDist - dist) / dist) * 0.32;
+          forces[ids[i]].x -= dx * push;
+          forces[ids[i]].y -= dy * push;
+          forces[ids[j]].x += dx * push;
+          forces[ids[j]].y += dy * push;
+        }
+      }
+    }
+
+    for (const rel of relations) {
+      const a = positions[rel.from];
+      const b = positions[rel.to];
+      if (!a || !b || rel.from === rel.to) continue;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const dist = Math.hypot(dx, dy) || 1;
+      const target = 195;
+      const pull = ((dist - target) / dist) * 0.04;
+      forces[rel.from].x += dx * pull;
+      forces[rel.from].y += dy * pull;
+      forces[rel.to].x -= dx * pull;
+      forces[rel.to].y -= dy * pull;
+    }
+
+    for (const id of ids) {
+      const p = positions[id];
+      p.x = Math.max(95, Math.min(CANVAS_W - 95, p.x + forces[id].x + (cx - p.x) * 0.01));
+      p.y = Math.max(70, Math.min(CANVAS_H - 70, p.y + forces[id].y + (cy - p.y) * 0.01));
+    }
+  }
+
+  return positions;
+}
+
+export function StoryGraph({
+  screenplay,
+  onChange,
+  selectedEntityId,
+  selectedRelationId,
+  onSelectEntity,
+  onSelectRelation,
+  onJumpToScene,
+  touched,
+}: StoryGraphProps) {
+  const [viewMode, setViewMode] = useState<"graph" | "list">("graph");
+  const [typeFilters, setTypeFilters] = useState<string[]>([]);
+  const knownEntityTypesRef = useRef<Set<string>>(new Set());
+  const [query, setQuery] = useState("");
+  const [hoveredEntityId, setHoveredEntityId] = useState<string | null>(null);
+  const [connectFromId, setConnectFromId] = useState<string | null>(null);
+  const [positions, setPositions] = useState<Record<string, NodePos>>({});
+  const [pan, setPan] = useState<NodePos>({ x: 0, y: 0 });
+  const [zoom, setZoom] = useState(1);
+
+  const svgRef = useRef<SVGSVGElement>(null);
+  const dragRef = useRef<
+    | { kind: "node"; id: string; moved: boolean }
+    | { kind: "pan"; startX: number; startY: number; originX: number; originY: number }
+    | null
+  >(null);
+
+  const entityTypes = useMemo(
+    () => Array.from(new Set(screenplay.entities.map((e) => e.type.trim()).filter(Boolean))),
+    [screenplay.entities],
+  );
+
+  const relationTypes = useMemo(
+    () => Array.from(new Set(screenplay.relations.map((r) => r.type.trim()).filter(Boolean))),
+    [screenplay.relations],
+  );
+
+  // Preserve dragged node positions while computing placements for new entities
+  useEffect(() => {
+    const computed = computeInitialLayout(screenplay.entities, screenplay.relations);
+    setPositions((prev) => {
+      const next: Record<string, NodePos> = {};
+      for (const entity of screenplay.entities) {
+        next[entity.id] = prev[entity.id] ?? computed[entity.id] ?? { x: CANVAS_W / 2, y: CANVAS_H / 2 };
+      }
+      return next;
+    });
+  }, [screenplay.entities, screenplay.relations]);
+
+  // Auto-reselect newly appearing types when a type filter is active
+  useEffect(() => {
+    const previous = knownEntityTypesRef.current;
+    const added = entityTypes.filter((type) => !previous.has(type));
+    knownEntityTypesRef.current = new Set(entityTypes);
+    setTypeFilters((current) => {
+      const valid = current.filter((type) => entityTypes.includes(type));
+      if (valid.length === 0) return valid;
+      const withAdded = added.length > 0 ? Array.from(new Set([...valid, ...added])) : valid;
+      return withAdded;
+    });
+  }, [entityTypes]);
+
+  const filteredEntities = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return screenplay.entities.filter((entity) => {
+      const entityType = entity.type.trim();
+      if (typeFilters.length > 0 && !typeFilters.includes(entityType)) return false;
+      if (!q) return true;
+      const inName = entity.name.toLowerCase().includes(q);
+      const inType = entity.type.toLowerCase().includes(q);
+      const inProps = Object.entries(entity.properties ?? {}).some(
+        ([k, v]) => k.toLowerCase().includes(q) || propertyText(v).toLowerCase().includes(q),
+      );
+      return inName || inType || inProps;
+    });
+  }, [screenplay.entities, typeFilters, query]);
+
+  const visibleEntityIds = useMemo(
+    () => new Set(filteredEntities.map((entity) => entity.id)),
+    [filteredEntities],
+  );
+
+  const visibleRelations = useMemo(
+    () =>
+      screenplay.relations.filter(
+        (rel) => visibleEntityIds.has(rel.from) && visibleEntityIds.has(rel.to),
+      ),
+    [screenplay.relations, visibleEntityIds],
+  );
+
+  const degreeMap = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const rel of screenplay.relations) {
+      counts.set(rel.from, (counts.get(rel.from) ?? 0) + 1);
+      counts.set(rel.to, (counts.get(rel.to) ?? 0) + 1);
+    }
+    return counts;
+  }, [screenplay.relations]);
+
+  const focusId = hoveredEntityId ?? selectedEntityId;
+  const connectedIds = useMemo(() => {
+    if (!focusId) return null;
+    const set = new Set<string>([focusId]);
+    for (const rel of visibleRelations) {
+      if (rel.from === focusId) set.add(rel.to);
+      if (rel.to === focusId) set.add(rel.from);
+    }
+    return set;
+  }, [focusId, visibleRelations]);
+
+  const selectedEntity = screenplay.entities.find((e) => e.id === selectedEntityId) ?? null;
+  const selectedRelation = screenplay.relations.find((r) => r.id === selectedRelationId) ?? null;
+
+  function toSvgPoint(clientX: number, clientY: number): NodePos {
+    const svg = svgRef.current;
+    if (!svg) return { x: 0, y: 0 };
+    const rect = svg.getBoundingClientRect();
+    const scaleX = CANVAS_W / rect.width;
+    const scaleY = CANVAS_H / rect.height;
+    return {
+      x: ((clientX - rect.left) * scaleX - pan.x) / zoom,
+      y: ((clientY - rect.top) * scaleY - pan.y) / zoom,
+    };
+  }
+
+  function handlePointerMove(event: React.PointerEvent<SVGSVGElement>) {
+    const drag = dragRef.current;
+    if (!drag) return;
+    if (drag.kind === "node") {
+      const pt = toSvgPoint(event.clientX, event.clientY);
+      drag.moved = true;
+      setPositions((prev) => ({
+        ...prev,
+        [drag.id]: { x: pt.x, y: pt.y },
+      }));
+    } else {
+      const svg = svgRef.current;
+      if (!svg) return;
+      const rect = svg.getBoundingClientRect();
+      const dx = ((event.clientX - drag.startX) / rect.width) * CANVAS_W;
+      const dy = ((event.clientY - drag.startY) / rect.height) * CANVAS_H;
+      setPan({ x: drag.originX + dx, y: drag.originY + dy });
+    }
+  }
+
+  function handlePointerUp() {
+    dragRef.current = null;
+  }
+
+  function resetLayout() {
+    setPositions(computeInitialLayout(screenplay.entities, screenplay.relations));
+    setPan({ x: 0, y: 0 });
+    setZoom(1);
+  }
+
+  function addEntity() {
+    const id = nextId("ent", screenplay.entities.map((item) => item.id));
+    const entity: ScreenplayEntity = {
+      id,
+      type: typeFilters[0] ?? entityTypes[0] ?? "character",
+      name: "新实体",
+      properties: {},
+    };
+    onChange({ ...screenplay, entities: [...screenplay.entities, entity] });
+    onSelectRelation(null);
+    onSelectEntity(id);
+  }
+
+  function updateEntity(id: string, patch: Partial<ScreenplayEntity>) {
+    onChange({
+      ...screenplay,
+      entities: screenplay.entities.map((item) => (item.id === id ? { ...item, ...patch } : item)),
+    });
+  }
+
+  function removeEntity(id: string) {
+    onChange({
+      ...screenplay,
+      entities: screenplay.entities.filter((item) => item.id !== id),
+      relations: screenplay.relations.filter((rel) => rel.from !== id && rel.to !== id),
+    });
+    if (selectedEntityId === id) onSelectEntity(null);
+  }
+
+  function addRelation(fromId?: string, toId?: string) {
+    const from = fromId ?? selectedEntityId ?? screenplay.entities[0]?.id ?? "";
+    const to =
+      toId ??
+      screenplay.entities.find((item) => item.id !== from)?.id ??
+      from;
+    if (!from || !to) return;
+    const id = nextId("rel", screenplay.relations.map((item) => item.id));
+    const relation: ScreenplayRelation = {
+      id,
+      from,
+      type: "关联",
+      to,
+      properties: {},
+    };
+    onChange({ ...screenplay, relations: [...screenplay.relations, relation] });
+    setConnectFromId(null);
+    onSelectEntity(null);
+    onSelectRelation(id);
+  }
+
+  function updateRelation(id: string, patch: Partial<ScreenplayRelation>) {
+    onChange({
+      ...screenplay,
+      relations: screenplay.relations.map((item) => (item.id === id ? { ...item, ...patch } : item)),
+    });
+  }
+
+  function removeRelation(id: string) {
+    onChange({
+      ...screenplay,
+      relations: screenplay.relations.filter((item) => item.id !== id),
+    });
+    if (selectedRelationId === id) onSelectRelation(null);
+  }
+
+  function handleNodeClick(id: string) {
+    if (connectFromId) {
+      if (connectFromId !== id) {
+        addRelation(connectFromId, id);
+      } else {
+        setConnectFromId(null);
+      }
+      return;
+    }
+    onSelectRelation(null);
+    onSelectEntity(selectedEntityId === id ? null : id);
+  }
+
+  // Delete/Backspace removes the selected entity or relation; Escape clears selection
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onSelectEntity(null);
+        onSelectRelation(null);
+        return;
+      }
+      if (event.key !== "Delete" && event.key !== "Backspace") return;
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable ||
+          target.closest('[role="dialog"]'))
+      ) {
+        return;
+      }
+
+      if (selectedEntityId) {
+        event.preventDefault();
+        removeEntity(selectedEntityId);
+        return;
+      }
+      if (selectedRelationId) {
+        event.preventDefault();
+        removeRelation(selectedRelationId);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedEntityId, selectedRelationId, screenplay, onChange, onSelectEntity, onSelectRelation]);
+
+  // Group parallel edges between same unordered pair so curves fan smoothly
+  const edgeCurves = useMemo(() => {
+    const pairTotals = new Map<string, number>();
+    const pairSeen = new Map<string, number>();
+    for (const rel of visibleRelations) {
+      const pairKey = [rel.from, rel.to].sort().join("::");
+      pairTotals.set(pairKey, (pairTotals.get(pairKey) ?? 0) + 1);
+    }
+    return visibleRelations.map((rel) => {
+      const pairKey = [rel.from, rel.to].sort().join("::");
+      const total = pairTotals.get(pairKey) ?? 1;
+      const idx = pairSeen.get(pairKey) ?? 0;
+      pairSeen.set(pairKey, idx + 1);
+      const offset = total === 1 ? 0 : (idx - (total - 1) / 2) * 34;
+      return { rel, offset };
+    });
+  }, [visibleRelations]);
+
+  const hasSelection = Boolean(selectedEntity || selectedRelation);
+
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      {/* Floating Top Glass Bar */}
+      <div className="pointer-events-none absolute inset-x-4 top-4 z-20 flex flex-wrap items-center justify-between gap-2">
+        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-background-soft p-1.5 shadow-sm backdrop-blur-md">
+          <div className="inline-flex rounded-lg border border-border bg-background-muted p-0.5">
+            <button
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                viewMode === "graph"
+                  ? "bg-background text-foreground-intense shadow-2xs"
+                  : "text-foreground-muted hover:text-foreground"
+              }`}
+              onClick={() => setViewMode("graph")}
+              type="button"
+            >
+              <Network className="size-3.5" />
+              图谱
+            </button>
+            <button
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                viewMode === "list"
+                  ? "bg-background text-foreground-intense shadow-2xs"
+                  : "text-foreground-muted hover:text-foreground"
+              }`}
+              onClick={() => setViewMode("list")}
+              type="button"
+            >
+              <List className="size-3.5" />
+              清单
+            </button>
+          </div>
+
+          {entityTypes.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1">
+              <Chip
+                onClick={() => setTypeFilters([])}
+                size="sm"
+                variant={typeFilters.length === 0 ? "primary" : "outline"}
+              >
+                全部
+              </Chip>
+              {entityTypes.map((type) => {
+                const style = getEntityTypeStyle(type, entityTypes);
+                const active = typeFilters.includes(type);
+                return (
+                  <Chip
+                    key={type}
+                    onClick={() =>
+                      setTypeFilters((cur) =>
+                        cur.includes(type)
+                          ? cur.filter((item) => item !== type)
+                          : [...cur, type],
+                      )
+                    }
+                    size="sm"
+                    variant={active ? "primary" : "outline"}
+                  >
+                    <span className={`size-1.5 rounded-full ${style.dotClass}`} />
+                    {type}
+                  </Chip>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <div className="relative w-44">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-foreground-muted" />
+            <Input
+              aria-label="筛选实体"
+              className="ps-8"
+              inputSize="sm"
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="筛选实体或属性"
+              value={query}
+            />
+          </div>
+          <Button onClick={addEntity} size="sm" type="button" variant="outline">
+            <Plus data-icon="start" />
+            实体
+          </Button>
+          <Button
+            disabled={screenplay.entities.length < 2}
+            onClick={() => addRelation()}
+            size="sm"
+            type="button"
+            variant="outline"
+          >
+            <Link data-icon="start" />
+            关系
+          </Button>
+          {viewMode === "graph" ? (
+            <Button
+              aria-label="重置视图"
+              onClick={resetLayout}
+              size="icon-sm"
+              type="button"
+              variant="ghost"
+            >
+              <Focus2 />
+            </Button>
+          ) : null}
+        </div>
+      </div>
+
+      {connectFromId ? (
+        <div className="flex items-center justify-between gap-2 rounded-lg border border-primary-muted bg-primary-subtle px-3 py-2 text-xs text-foreground">
+          <span>
+            正在从 <strong>{getEntityLabel(screenplay.entities, connectFromId)}</strong> 连线 — 点击任意目标节点完成连接
+          </span>
+          <Button onClick={() => setConnectFromId(null)} size="sm" type="button" variant="ghost">
+            取消
+          </Button>
+        </div>
+      ) : null}
+
+      {/* Main split: Graph/List + Inspector */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1fr)_320px]">
+        {viewMode === "graph" ? (
+          <div className="relative min-h-[460px] overflow-hidden rounded-xl border border-border bg-background">
+            {filteredEntities.length === 0 ? (
+              <div className="flex h-full min-h-[460px] flex-col items-center justify-center gap-3 p-6 text-center">
+                <LayoutGrid className="size-6 text-foreground-muted" />
+                <p className="text-sm text-foreground-muted">
+                  {screenplay.entities.length === 0 ? "还没有实体节点" : "没有匹配的实体"}
+                </p>
+                <Button onClick={addEntity} size="sm" type="button" variant="outline">
+                  <Plus data-icon="start" />
+                  新建实体
+                </Button>
+              </div>
+            ) : (
+              <>
+                <svg
+                  className="h-full min-h-[540px] w-full cursor-grab select-none active:cursor-grabbing"
+                  onPointerDown={(event) => {
+                    if (event.target === event.currentTarget) {
+                      dragRef.current = {
+                        kind: "pan",
+                        startX: event.clientX,
+                        startY: event.clientY,
+                        originX: pan.x,
+                        originY: pan.y,
+                      };
+                    }
+                  }}
+                  onPointerMove={handlePointerMove}
+                  onPointerUp={handlePointerUp}
+                  onWheel={(event) => {
+                    event.preventDefault();
+                    setZoom((z) => Math.max(0.55, Math.min(1.85, z - event.deltaY * 0.0008)));
+                  }}
+                  ref={svgRef}
+                  viewBox={`0 0 ${CANVAS_W} ${CANVAS_H}`}
+                >
+                  <defs>
+                    <marker
+                      id="sf-arrow"
+                      markerHeight="7"
+                      markerWidth="7"
+                      orient="auto"
+                      refX="14"
+                      refY="3.5"
+                    >
+                      <path
+                        d="M 0 0.7 L 6.2 3.5 L 0 6.3 z"
+                        fill="var(--color-border-emphasis)"
+                      />
+                    </marker>
+                    <marker
+                      id="sf-arrow-active"
+                      markerHeight="7"
+                      markerWidth="7"
+                      orient="auto"
+                      refX="14"
+                      refY="3.5"
+                    >
+                      <path
+                        d="M 0 0.7 L 6.2 3.5 L 0 6.3 z"
+                        fill="var(--color-primary)"
+                      />
+                    </marker>
+                  </defs>
+
+                  <g transform={`translate(${pan.x} ${pan.y}) scale(${zoom})`}>
+                    {/* Edges */}
+                    {edgeCurves.map(({ rel, offset }) => {
+                      const a = positions[rel.from];
+                      const b = positions[rel.to];
+                      if (!a || !b) return null;
+                      const isSelected = selectedRelationId === rel.id;
+                      const isConnected =
+                        !focusId || rel.from === focusId || rel.to === focusId;
+                      const isLive =
+                        touched?.kind === "relation" && touched.id === rel.id;
+
+                      const mx = (a.x + b.x) / 2;
+                      const my = (a.y + b.y) / 2;
+                      const dx = b.x - a.x;
+                      const dy = b.y - a.y;
+                      const len = Math.hypot(dx, dy) || 1;
+                      const nx = -dy / len;
+                      const ny = dx / len;
+                      const cx = mx + nx * (offset || 18);
+                      const cy = my + ny * (offset || 18);
+                      const labelX = 0.25 * a.x + 0.5 * cx + 0.25 * b.x;
+                      const labelY = 0.25 * a.y + 0.5 * cy + 0.25 * b.y;
+                      const d = `M ${a.x} ${a.y} Q ${cx} ${cy} ${b.x} ${b.y}`;
+                      const emphasized = isSelected || isLive || (Boolean(focusId) && isConnected);
+
+                      return (
+                        <g
+                          className="cursor-pointer transition-opacity"
+                          key={rel.id}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onSelectEntity(null);
+                            onSelectRelation(selectedRelationId === rel.id ? null : rel.id);
+                          }}
+                          opacity={isConnected ? 1 : 0.16}
+                        >
+                          <path d={d} fill="none" stroke="transparent" strokeWidth={14} />
+                          <path
+                            d={d}
+                            fill="none"
+                            markerEnd={emphasized ? "url(#sf-arrow-active)" : "url(#sf-arrow)"}
+                            stroke={emphasized ? "var(--color-primary)" : "var(--color-border-strong)"}
+                            strokeDasharray={isLive ? "5 4" : undefined}
+                            strokeWidth={emphasized ? 2 : 1.35}
+                          />
+                          <g transform={`translate(${labelX} ${labelY})`}>
+                            <rect
+                              fill="var(--color-background)"
+                              height={20}
+                              rx={6}
+                              stroke={emphasized ? "var(--color-primary)" : "var(--color-border)"}
+                              strokeWidth={1}
+                              width={Math.max(44, rel.type.length * 11 + 14)}
+                              x={-Math.max(44, rel.type.length * 11 + 14) / 2}
+                              y={-10}
+                            />
+                            <text
+                              dominantBaseline="central"
+                              fill={emphasized ? "var(--color-foreground-intense)" : "var(--color-foreground-muted)"}
+                              fontSize={10.5}
+                              textAnchor="middle"
+                            >
+                              {rel.type || "关联"}
+                            </text>
+                          </g>
+                        </g>
+                      );
+                    })}
+
+                    {/* Nodes */}
+                    {filteredEntities.map((entity) => {
+                      const pos = positions[entity.id];
+                      if (!pos) return null;
+                      const style = getEntityTypeStyle(entity.type, entityTypes);
+                      const degree = degreeMap.get(entity.id) ?? 0;
+                      const radius = Math.min(28, 17 + degree * 2);
+                      const isSelected = selectedEntityId === entity.id;
+                      const isConnectSource = connectFromId === entity.id;
+                      const isLive = touched?.kind === "entity" && touched.id === entity.id;
+                      const dimmed = connectedIds !== null && !connectedIds.has(entity.id);
+
+                      return (
+                        <g
+                          className="cursor-pointer transition-opacity"
+                          key={entity.id}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            handleNodeClick(entity.id);
+                          }}
+                          onPointerDown={(event) => {
+                            event.stopPropagation();
+                            dragRef.current = { kind: "node", id: entity.id, moved: false };
+                          }}
+                          onPointerEnter={() => setHoveredEntityId(entity.id)}
+                          onPointerLeave={() => setHoveredEntityId((cur) => (cur === entity.id ? null : cur))}
+                          opacity={dimmed ? 0.2 : 1}
+                          transform={`translate(${pos.x} ${pos.y})`}
+                        >
+                          {isLive || isConnectSource ? (
+                            <circle
+                              className="sf-live-ring"
+                              fill="none"
+                              r={radius + 5}
+                              stroke={style.cssColor}
+                              strokeWidth={2}
+                            />
+                          ) : null}
+
+                          {isSelected ? (
+                            <circle
+                              fill="none"
+                              r={radius + 6}
+                              stroke="var(--color-primary)"
+                              strokeOpacity={0.35}
+                              strokeWidth={3}
+                            />
+                          ) : null}
+
+                          <circle
+                            fill="var(--color-background)"
+                            r={radius}
+                            stroke={isSelected ? "var(--color-primary)" : style.cssColor}
+                            strokeWidth={isSelected ? 2.5 : 2}
+                          />
+                          <circle fill={style.cssColor} r={5} />
+
+                          <text
+                            dominantBaseline="hanging"
+                            fill="var(--color-foreground-intense)"
+                            fontSize={12}
+                            fontWeight={600}
+                            textAnchor="middle"
+                            y={radius + 7}
+                          >
+                            {entity.name || entity.id}
+                          </text>
+                          <text
+                            dominantBaseline="hanging"
+                            fill="var(--color-foreground-muted)"
+                            fontFamily="var(--font-mono)"
+                            fontSize={9.5}
+                            textAnchor="middle"
+                            y={radius + 23}
+                          >
+                            {entity.type}
+                          </text>
+                        </g>
+                      );
+                    })}
+                  </g>
+                </svg>
+
+                {/* Zoom controls overlay */}
+                <div className="absolute right-3 bottom-3 flex items-center gap-1 rounded-lg border border-border bg-background-soft p-1 backdrop-blur-md">
+                  <Button
+                    aria-label="缩小"
+                    onClick={() => setZoom((z) => Math.max(0.55, +(z - 0.15).toFixed(2)))}
+                    size="icon-sm"
+                    type="button"
+                    variant="ghost"
+                  >
+                    −
+                  </Button>
+                  <span className="w-10 text-center font-mono text-xs text-foreground-muted">
+                    {Math.round(zoom * 100)}%
+                  </span>
+                  <Button
+                    aria-label="放大"
+                    onClick={() => setZoom((z) => Math.min(1.85, +(z + 0.15).toFixed(2)))}
+                    size="icon-sm"
+                    type="button"
+                    variant="ghost"
+                  >
+                    +
+                  </Button>
+                </div>
+              </>
+            )}
+          </div>
+        ) : (
+          <div className="grid min-h-[460px] grid-cols-1 gap-3 md:grid-cols-2">
+            <ScrollArea className="max-h-[540px] rounded-xl border border-border bg-background p-2">
+              <div className="space-y-1.5">
+                {filteredEntities.map((entity) => {
+                  const style = getEntityTypeStyle(entity.type, entityTypes);
+                  const active = selectedEntityId === entity.id;
+                  const propCount = Object.keys(entity.properties ?? {}).length;
+                  return (
+                    <button
+                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left transition-colors ${
+                        active ? "bg-background-muted ring-1 ring-border-strong" : "hover:bg-background-subtle"
+                      }`}
+                      key={entity.id}
+                      onClick={() => {
+                        onSelectRelation(null);
+                        onSelectEntity(entity.id);
+                      }}
+                      type="button"
+                    >
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        <span className={`size-2 shrink-0 rounded-full ${style.dotClass}`} />
+                        <span className="min-w-0">
+                          <span className="block truncate text-sm font-medium text-foreground-intense">
+                            {entity.name || entity.id}
+                          </span>
+                          <span className="block font-mono text-xs text-foreground-muted">
+                            {entity.type}
+                          </span>
+                        </span>
+                      </span>
+                      <span className="shrink-0 font-mono text-xs text-foreground-muted">
+                        {propCount} 属性
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </ScrollArea>
+
+            <ScrollArea className="max-h-[540px] rounded-xl border border-border bg-background p-2">
+              <div className="space-y-1.5">
+                {visibleRelations.length === 0 ? (
+                  <p className="py-10 text-center text-xs text-foreground-muted">暂无关系</p>
+                ) : (
+                  visibleRelations.map((rel) => {
+                    const active = selectedRelationId === rel.id;
+                    return (
+                      <button
+                        className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
+                          active ? "bg-background-muted ring-1 ring-border-strong" : "hover:bg-background-subtle"
+                        }`}
+                        key={rel.id}
+                        onClick={() => {
+                          onSelectEntity(null);
+                          onSelectRelation(rel.id);
+                        }}
+                        type="button"
+                      >
+                        <span className="truncate font-medium text-foreground">
+                          {getEntityLabel(screenplay.entities, rel.from)}
+                        </span>
+                        <span className="shrink-0 rounded-md bg-background-muted px-2 py-0.5 font-mono text-foreground-muted">
+                          {rel.type}
+                        </span>
+                        <span className="truncate font-medium text-foreground">
+                          {getEntityLabel(screenplay.entities, rel.to)}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </ScrollArea>
+          </div>
+        )}
+
+        {/* Floating On-Demand Inspector Sheet (Only visible when a node or edge is selected) */}
+        {hasSelection ? (
+        <aside className="sf-animate-in absolute top-20 right-4 bottom-24 z-20 flex w-80 max-w-[calc(100%-2rem)] flex-col overflow-hidden rounded-2xl border border-border bg-background-soft shadow-xl backdrop-blur-xl">
+          {selectedEntity ? (
+            <ScrollArea className="min-h-0 flex-1">
+              <div className="space-y-4 p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`size-2.5 rounded-full ${
+                        getEntityTypeStyle(selectedEntity.type, entityTypes).dotClass
+                      }`}
+                    />
+                    <span className="font-mono text-xs text-foreground-muted">{selectedEntity.id}</span>
+                  </div>
+                  <Button
+                    aria-label="关闭检查器"
+                    onClick={() => onSelectEntity(null)}
+                    size="icon-sm"
+                    type="button"
+                    variant="ghost"
+                  >
+                    <X />
+                  </Button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3">
+                  <Field>
+                    <FieldLabel>名称</FieldLabel>
+                    <Input
+                      inputSize="sm"
+                      onChange={(event) =>
+                        updateEntity(selectedEntity.id, { name: event.target.value })
+                      }
+                      value={selectedEntity.name}
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel>类型</FieldLabel>
+                    <Input
+                      inputSize="sm"
+                      list="sf-entity-types"
+                      onChange={(event) =>
+                        updateEntity(selectedEntity.id, { type: event.target.value })
+                      }
+                      placeholder="任意类型"
+                      value={selectedEntity.type}
+                    />
+                    <datalist id="sf-entity-types">
+                      {entityTypes.map((type) => (
+                        <option key={type} value={type} />
+                      ))}
+                    </datalist>
+                  </Field>
+                </div>
+
+                <Separator />
+
+                <PropertiesEditor
+                  onChange={(properties) => updateEntity(selectedEntity.id, { properties })}
+                  properties={selectedEntity.properties ?? {}}
+                />
+
+                <Separator />
+
+                {/* Connected Relations */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-foreground-muted">关系连接</span>
+                    <Button
+                      disabled={screenplay.entities.length < 2}
+                      onClick={() =>
+                        viewMode === "graph"
+                          ? setConnectFromId(selectedEntity.id)
+                          : addRelation(selectedEntity.id)
+                      }
+                      size="sm"
+                      type="button"
+                      variant="ghost"
+                    >
+                      <Link data-icon="start" />
+                      连线
+                    </Button>
+                  </div>
+
+                  {(() => {
+                    const rels = getEntityRelations(screenplay, selectedEntity.id);
+                    if (rels.length === 0) {
+                      return <p className="text-xs text-foreground-muted">暂无连接</p>;
+                    }
+                    return (
+                      <div className="space-y-1">
+                        {rels.map((rel) => {
+                          const outgoing = rel.from === selectedEntity.id;
+                          const targetId = outgoing ? rel.to : rel.from;
+                          return (
+                            <div
+                              className="flex items-center justify-between gap-1.5 rounded-lg bg-background-muted px-2.5 py-1.5 text-xs"
+                              key={rel.id}
+                            >
+                              <button
+                                className="min-w-0 flex-1 truncate text-left hover:text-foreground-intense"
+                                onClick={() => {
+                                  onSelectEntity(null);
+                                  onSelectRelation(rel.id);
+                                }}
+                                type="button"
+                              >
+                                <span className="font-mono text-foreground-muted">
+                                  {outgoing ? `${rel.type} → ` : `← ${rel.type} `}
+                                </span>
+                                <span className="font-medium text-foreground">
+                                  {getEntityLabel(screenplay.entities, targetId)}
+                                </span>
+                              </button>
+                              <Button
+                                aria-label="跳转到关联节点"
+                                onClick={() => onSelectEntity(targetId)}
+                                size="icon-sm"
+                                type="button"
+                                variant="ghost"
+                              >
+                                <ArrowRight />
+                              </Button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {/* Appearing scenes */}
+                {(() => {
+                  const scenes = getEntityAppearingScenes(screenplay, selectedEntity.id);
+                  if (scenes.length === 0) return null;
+                  return (
+                    <>
+                      <Separator />
+                      <div className="space-y-2">
+                        <span className="text-xs font-medium text-foreground-muted">关联场景</span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {scenes.map((scene) => (
+                            <Chip
+                              key={scene.id}
+                              onClick={() => onJumpToScene(scene.id)}
+                              size="sm"
+                              variant="outline"
+                            >
+                              {scene.title}
+                            </Chip>
+                          ))}
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
+
+                <Separator />
+
+                <Button
+                  className="w-full text-error-emphasis hover:bg-error-soft"
+                  onClick={() => removeEntity(selectedEntity.id)}
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                >
+                  <Trash data-icon="start" />
+                  删除实体
+                </Button>
+              </div>
+            </ScrollArea>
+          ) : selectedRelation ? (
+            <ScrollArea className="min-h-0 flex-1">
+              <div className="space-y-4 p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <span className="font-mono text-xs text-foreground-muted">
+                    {selectedRelation.id}
+                  </span>
+                  <Button
+                    aria-label="关闭检查器"
+                    onClick={() => onSelectRelation(null)}
+                    size="icon-sm"
+                    type="button"
+                    variant="ghost"
+                  >
+                    <X />
+                  </Button>
+                </div>
+
+                <div className="space-y-3">
+                  <Field>
+                    <FieldLabel>起点实体</FieldLabel>
+                    <Select
+                      onValueChange={(value) => {
+                        if (typeof value === "string") {
+                          updateRelation(selectedRelation.id, { from: value });
+                        }
+                      }}
+                      size="sm"
+                      value={selectedRelation.from || null}
+                    >
+                      <SelectTrigger className="w-full">
+                        <SelectValue placeholder="选择起点" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {screenplay.entities.map((entity) => (
+                          <SelectItem key={entity.id} value={entity.id}>
+                            {entity.name} ({entity.type})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+
+                  <Field>
+                    <FieldLabel>关系类型</FieldLabel>
+                    <Input
+                      inputSize="sm"
+                      list="sf-relation-types"
+                      onChange={(event) =>
+                        updateRelation(selectedRelation.id, { type: event.target.value })
+                      }
+                      placeholder="例如：怀疑、隐藏、位于"
+                      value={selectedRelation.type}
+                    />
+                    <datalist id="sf-relation-types">
+                      {relationTypes.map((type) => (
+                        <option key={type} value={type} />
+                      ))}
+                    </datalist>
+                  </Field>
+
+                  <Field>
+                    <FieldLabel>终点实体</FieldLabel>
+                    <Select
+                      onValueChange={(value) => {
+                        if (typeof value === "string") {
+                          updateRelation(selectedRelation.id, { to: value });
+                        }
+                      }}
+                      size="sm"
+                      value={selectedRelation.to || null}
+                    >
+                      <SelectTrigger className="w-full">
+                        <SelectValue placeholder="选择终点" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {screenplay.entities.map((entity) => (
+                          <SelectItem key={entity.id} value={entity.id}>
+                            {entity.name} ({entity.type})
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                </div>
+
+                <Separator />
+
+                <PropertiesEditor
+                  onChange={(properties) => updateRelation(selectedRelation.id, { properties })}
+                  properties={selectedRelation.properties ?? {}}
+                  title="关系属性"
+                />
+
+                <Separator />
+
+                <Button
+                  className="w-full text-error-emphasis hover:bg-error-soft"
+                  onClick={() => removeRelation(selectedRelation.id)}
+                  size="sm"
+                  type="button"
+                  variant="ghost"
+                >
+                  <Trash data-icon="start" />
+                  删除关系
+                </Button>
+              </div>
+            </ScrollArea>
+          ) : null}
+        </aside>
+        ) : null}
+      </div>
+    </div>
+  );
+}

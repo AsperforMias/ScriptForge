@@ -33,7 +33,7 @@ The existing draft can be sent back to the agent with an additional instruction 
 cp .env.local.example .env.local
 ```
 
-Fill in `LLM_BASE_URL`, `LLM_MODEL`, and `LLM_API_KEY`.
+Fill in `OPENAI_BASE_URL`, `OPENAI_MODEL`, and `OPENAI_API_KEY`.
 
 2. Install dependencies and start the app:
 
@@ -46,10 +46,10 @@ Open `http://localhost:3000`.
 
 ## Environment Variables
 
-- `LLM_BASE_URL`: Responses API base URL, for example `https://api.openai.com/v1`
-- `LLM_MODEL`: model name
-- `LLM_API_KEY`: provider API key
-- `AGENT_FUEL`: optional agent step budget (default `120`)
+- `OPENAI_BASE_URL`: Responses API base URL, for example `https://api.openai.com/v1`
+- `OPENAI_MODEL`: model name
+- `OPENAI_API_KEY`: provider API key
+- `AGENT_FUEL`: optional agent step budget (default `200`)
 - `AGENT_CONTEXT_WINDOW`: optional context window for compaction (default `120000`)
 
 ## Project Layout

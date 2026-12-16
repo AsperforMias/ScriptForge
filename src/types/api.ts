@@ -32,3 +32,16 @@ export interface GenerateResponse {
   screenplay: ScreenplayDocument;
   agent: AgentTrace;
 }
+
+export interface TouchedTarget {
+  kind: "chapter" | "entity" | "relation" | "scene";
+  id?: string;
+}
+
+export type AgentStreamEvent =
+  | { type: "turn"; turn: number }
+  | { type: "tool_start"; id: string; turn: number; name: string; label: string; detail?: string }
+  | { type: "tool_end"; id: string; turn: number; name: string; label: string; ok: boolean; detail?: string }
+  | { type: "state"; screenplay: ScreenplayDocument; touched?: TouchedTarget }
+  | { type: "done"; response: GenerateResponse }
+  | { type: "error"; message: string };

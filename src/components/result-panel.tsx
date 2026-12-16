@@ -1,41 +1,66 @@
-import { useEffect, useRef, useState } from "react";
-import { Alert, AlertDescription, AlertIcon, AlertTitle } from "@appica/ui-react/alert";
+"use client";
+
+import { useEffect, useState } from "react";
+import { Alert, AlertDescription, AlertTitle } from "@appica/ui-react/alert";
+import { BorderBeam } from "@appica/ui-react/border-beam";
 import { Button } from "@appica/ui-react/button";
-import { Card, CardHeader, CardTitle } from "@appica/ui-react/card";
+import { CopyButton } from "@appica/ui-react/copy-button";
 import { Input } from "@appica/ui-react/input";
 import { Spinner } from "@appica/ui-react/spinner";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@appica/ui-react/tabs";
 import { Textarea } from "@appica/ui-react/textarea";
-import { Copy, Download, Refresh, Robot, Upload } from "@appica/icons-react";
+import { Send2 } from "@appica/icons-react";
+import type {
+  WorkspaceFormValues,
+  WorkspaceSamplePresetId,
+} from "../features/workspace/form";
+import type { TouchedTarget } from "../types/api";
 import type { ScreenplayDocument } from "../types/screenplay";
-import { StructuredEditor, type EditorSection } from "./structured-editor";
+import { IntakeStage } from "./intake-stage";
+import { ScriptStudio } from "./script-studio";
+import { StoryGraph } from "./story-graph";
 
-export interface Notice {
-  tone: "info" | "success" | "error";
-  title: string;
-  description?: string;
+export type StudioTab = "script" | "graph" | "text";
+
+export interface ActivityEntry {
+  id: string;
+  turn: number;
+  label: string;
+  detail?: string;
+  status: "running" | "done" | "error";
+  timestamp: string;
 }
 
-type ResultTab = EditorSection | "toml";
-
 interface ResultPanelProps {
+  draft: WorkspaceFormValues;
+  activePresetId: WorkspaceSamplePresetId | null;
+  formError: string;
+  onDraftChange: (next: WorkspaceFormValues) => void;
+  onSelectPreset: (presetId: WorkspaceSamplePresetId) => void;
+  onImportTxt: (file: File) => void;
+  onClearRawText: () => void;
+  onImportScript: () => void;
+  onGenerate: () => void;
   screenplay: ScreenplayDocument | null;
-  originalToml: string;
   tomlText: string;
   tomlError: string;
-  notice: Notice | null;
+  activeTab: StudioTab;
+  onTabChange: (tab: StudioTab) => void;
+  selectedSceneId: string | null;
+  onSelectScene: (id: string | null) => void;
+  selectedEntityId: string | null;
+  onSelectEntity: (id: string | null) => void;
+  selectedRelationId: string | null;
+  onSelectRelation: (id: string | null) => void;
   isRunning: boolean;
-  runKind: "generate" | "continue" | null;
+  liveStatus: string;
+  activities: ActivityEntry[];
+  touched: TouchedTarget | null;
   instruction: string;
   onInstructionChange: (value: string) => void;
-  onContinue: () => void;
-  onRegenerate: () => void;
+  onContinue: (customInstruction?: string) => void;
+  onStop: () => void;
   onTomlChange: (value: string) => void;
   onScreenplayChange: (next: ScreenplayDocument) => void;
-  onImportToml: (file: File) => void;
-  onExportToml: () => void;
-  onCopyToml: () => void;
-  onReset: () => void;
 }
 
 function formatElapsed(seconds: number): string {
@@ -45,27 +70,38 @@ function formatElapsed(seconds: number): string {
 }
 
 export function ResultPanel({
+  draft,
+  activePresetId,
+  formError,
+  onDraftChange,
+  onSelectPreset,
+  onImportTxt,
+  onClearRawText,
+  onImportScript,
+  onGenerate,
   screenplay,
-  originalToml,
   tomlText,
   tomlError,
-  notice,
+  activeTab,
+  onTabChange,
+  selectedSceneId,
+  onSelectScene,
+  selectedEntityId,
+  onSelectEntity,
+  selectedRelationId,
+  onSelectRelation,
   isRunning,
-  runKind,
+  liveStatus,
+  activities,
+  touched,
   instruction,
   onInstructionChange,
   onContinue,
-  onRegenerate,
+  onStop,
   onTomlChange,
   onScreenplayChange,
-  onImportToml,
-  onExportToml,
-  onCopyToml,
-  onReset,
 }: ResultPanelProps) {
-  const [tab, setTab] = useState<ResultTab>("scenes");
   const [elapsed, setElapsed] = useState(0);
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!isRunning) {
@@ -78,195 +114,194 @@ export function ResultPanel({
       setElapsed(Math.floor((Date.now() - started) / 1000));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [isRunning, runKind]);
+  }, [isRunning]);
 
-  const hasToml = tomlText.trim().length > 0;
-  const noticeVariant = notice?.tone === "success" ? "success" : notice?.tone === "error" ? "error" : "info";
+  function handleInspectEntity(entityId: string) {
+    onSelectRelation(null);
+    onSelectEntity(entityId);
+    onTabChange("graph");
+  }
 
-  return (
-    <Card frame="solid" inset={false} className="flex min-h-[70vh] flex-col">
-      <CardHeader className="flex-none flex-row items-center justify-between gap-4 border-b border-border p-5">
-        <CardTitle className="min-w-0 flex-1 truncate text-base">
-          {screenplay?.source.title || "剧本工作区"}
-        </CardTitle>
+  function handleJumpToScene(sceneId: string) {
+    onSelectScene(sceneId);
+    onTabChange("script");
+  }
 
-        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-          <Button
-            disabled={isRunning}
-            onClick={() => fileInputRef.current?.click()}
-            size="sm"
-            type="button"
-            variant="outline"
+  // 1. Intake before a screenplay exists
+  if (!screenplay) {
+    if (isRunning) {
+      const recentSteps = activities.slice(-3);
+      return (
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center p-6">
+          <BorderBeam
+            className="w-full max-w-md rounded-2xl"
+            length={22}
+            reveal
+            speed={3.2}
+            thickness={1.5}
           >
-            <Upload data-icon="start" />
-            导入
-          </Button>
-          <Button
-            disabled={!hasToml || isRunning}
-            onClick={onExportToml}
-            size="sm"
-            type="button"
-            variant="outline"
-          >
-            <Download data-icon="start" />
-            导出
-          </Button>
-          <Button
-            disabled={!originalToml || isRunning}
-            onClick={onReset}
-            size="sm"
-            type="button"
-            variant="ghost"
-          >
-            <Refresh data-icon="start" />
-            恢复初稿
-          </Button>
-          <input
-            accept=".toml,text/plain"
-            className="hidden"
-            onChange={(event) => {
-              const file = event.target.files?.[0];
-              if (file) onImportToml(file);
-              event.target.value = "";
-            }}
-            ref={fileInputRef}
-            type="file"
-          />
-        </div>
-      </CardHeader>
-
-      <div className="flex min-h-0 flex-1 flex-col gap-4 p-5">
-        {isRunning ? (
-          <Alert layout="inline" variant="info">
-            <AlertIcon>
-              <Spinner className="text-base" />
-            </AlertIcon>
-            <AlertTitle>{runKind === "continue" ? "正在继续修改剧本" : "正在构建剧本"}</AlertTitle>
-            <AlertDescription>已运行 {formatElapsed(elapsed)}</AlertDescription>
-          </Alert>
-        ) : null}
-
-        {notice ? (
-          <Alert variant={noticeVariant}>
-            <AlertTitle>{notice.title}</AlertTitle>
-            {notice.description ? <AlertDescription>{notice.description}</AlertDescription> : null}
-          </Alert>
-        ) : null}
-
-        {screenplay && !isRunning ? (
-          <div className="flex flex-col gap-2 rounded-lg border border-border bg-background-muted p-3 sm:flex-row sm:items-center">
-            <p className="shrink-0 text-sm font-medium">继续修改</p>
-            <div className="flex min-w-0 flex-1 items-center gap-2">
-              <Input
-                aria-label="继续修改指令"
-                inputSize="sm"
-                onChange={(event) => onInstructionChange(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && instruction.trim()) {
-                    onContinue();
-                  }
-                }}
-                placeholder="例如：把第三场拆成两场，并统一人物称呼"
-                value={instruction}
-              />
-              <Button onClick={onContinue} size="sm" type="button">
-                继续迭代
-              </Button>
-              <Button onClick={onRegenerate} size="sm" type="button" variant="ghost">
-                重新生成
-              </Button>
-            </div>
-          </div>
-        ) : null}
-
-        {screenplay ? (
-          <div className={isRunning ? "pointer-events-none opacity-50" : ""}>
-            <Tabs
-              className="flex flex-col gap-3"
-              onValueChange={(value) => {
-                if (typeof value === "string") {
-                  setTab(value as ResultTab);
-                }
-              }}
-              value={tab}
-              variant="pill"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <TabsList>
-                  <TabsTrigger value="scenes">场景</TabsTrigger>
-                  <TabsTrigger value="entities">实体</TabsTrigger>
-                  <TabsTrigger value="relations">关系</TabsTrigger>
-                  <TabsTrigger value="toml">文本</TabsTrigger>
-                </TabsList>
-
-                {tab === "toml" ? (
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs text-foreground-muted">
-                      {tomlText.split(/\r?\n/).length} 行，{tomlText.length} 字符
-                    </span>
-                    <Button
-                      disabled={!hasToml || isRunning}
-                      onClick={onCopyToml}
-                      size="sm"
-                      type="button"
-                      variant="ghost"
-                    >
-                      <Copy data-icon="start" />
-                      复制文本
-                    </Button>
-                  </div>
-                ) : null}
+            <div className="flex flex-col items-center gap-5 rounded-2xl border border-border bg-background px-8 py-9 text-center shadow-sm">
+              <div className="flex size-11 items-center justify-center rounded-xl bg-primary-subtle text-primary">
+                <Spinner className="text-lg" currentColor />
+              </div>
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-foreground-intense">
+                  {liveStatus || "正在构建剧本世界"}
+                </p>
+                <p className="font-mono text-xs text-foreground-muted">
+                  {formatElapsed(elapsed)}
+                </p>
               </div>
 
-              <TabsContent className="pt-1" value="scenes">
-                <StructuredEditor onChange={onScreenplayChange} screenplay={screenplay} section="scenes" />
-              </TabsContent>
-              <TabsContent className="pt-1" value="entities">
-                <StructuredEditor onChange={onScreenplayChange} screenplay={screenplay} section="entities" />
-              </TabsContent>
-              <TabsContent className="pt-1" value="relations">
-                <StructuredEditor onChange={onScreenplayChange} screenplay={screenplay} section="relations" />
-              </TabsContent>
-              <TabsContent className="pt-1" value="toml">
-                <div className="space-y-2">
-                  {tomlError ? (
-                    <Alert variant="error">
-                      <AlertTitle>文本解析失败</AlertTitle>
-                      <AlertDescription>{tomlError}</AlertDescription>
-                    </Alert>
-                  ) : null}
-                  <Textarea
-                    className="min-h-[540px] font-mono text-xs leading-6"
-                    inputSize="sm"
-                    onChange={(event) => onTomlChange(event.target.value)}
-                    spellCheck={false}
-                    value={tomlText}
-                  />
+              {recentSteps.length > 0 ? (
+                <div className="w-full space-y-1.5 border-t border-border-muted pt-3 text-left">
+                  {recentSteps.map((step) => (
+                    <div
+                      className="flex items-center justify-between gap-2 text-xs text-foreground-muted"
+                      key={step.id}
+                    >
+                      <span className="truncate">{step.label}</span>
+                      {step.detail ? (
+                        <span className="max-w-44 truncate font-mono text-foreground-subtle">
+                          {step.detail}
+                        </span>
+                      ) : null}
+                    </div>
+                  ))}
                 </div>
-              </TabsContent>
-            </Tabs>
-          </div>
-        ) : isRunning ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-16 text-center">
-            <div className="flex size-10 items-center justify-center rounded-lg border border-border bg-background-subtle">
-              <Robot className="size-5 text-foreground-muted" />
+              ) : null}
+
+              <Button onClick={onStop} size="sm" type="button" variant="ghost">
+                停止
+              </Button>
             </div>
-            <h3 className="text-sm font-medium">正在工作</h3>
+          </BorderBeam>
+        </div>
+      );
+    }
+
+    return (
+      <IntakeStage
+        activePresetId={activePresetId}
+        draft={draft}
+        error={formError}
+        onClearRawText={onClearRawText}
+        onDraftChange={onDraftChange}
+        onGenerate={onGenerate}
+        onImportScript={onImportScript}
+        onImportTxt={onImportTxt}
+        onSelectPreset={onSelectPreset}
+      />
+    );
+  }
+
+  // 2. Active Studio Canvas
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      {activeTab === "script" ? (
+        <ScriptStudio
+          onChange={onScreenplayChange}
+          onInspectEntity={handleInspectEntity}
+          onSelectScene={onSelectScene}
+          screenplay={screenplay}
+          selectedSceneId={selectedSceneId}
+          touched={touched}
+        />
+      ) : activeTab === "graph" ? (
+        <StoryGraph
+          onChange={onScreenplayChange}
+          onJumpToScene={handleJumpToScene}
+          onSelectEntity={onSelectEntity}
+          onSelectRelation={onSelectRelation}
+          screenplay={screenplay}
+          selectedEntityId={selectedEntityId}
+          selectedRelationId={selectedRelationId}
+          touched={touched}
+        />
+      ) : (
+        <div className="mx-auto flex min-h-0 w-full max-w-4xl flex-1 flex-col gap-3 px-4 pt-6 pb-28">
+          <div className="flex items-center justify-between gap-2 px-1">
+            <span className="text-xs text-foreground-muted">整份剧本文本</span>
+            <CopyButton
+              copiedLabel="已复制"
+              label="复制"
+              size="sm"
+              value={tomlText}
+              variant="ghost"
+            >
+              复制
+            </CopyButton>
           </div>
-        ) : (
-          <div className="flex flex-1 flex-col items-center justify-center gap-6 px-4 py-12 text-center">
-            <div className="flex size-10 items-center justify-center rounded-lg border border-border bg-background-subtle">
-              <Robot className="size-5 text-foreground-muted" />
-            </div>
-            <div className="space-y-1">
-              <h3 className="text-sm font-medium">等待开始</h3>
-              <p className="text-sm text-foreground-muted">
-                在左侧填写作品信息与至少 3 个章节，然后开始生成。
-              </p>
-            </div>
+          {tomlError ? (
+            <Alert variant="error">
+              <AlertTitle>格式错误</AlertTitle>
+              <AlertDescription>{tomlError}</AlertDescription>
+            </Alert>
+          ) : null}
+          <Textarea
+            className="min-h-0 flex-1 resize-none rounded-2xl bg-background font-mono text-xs leading-6 shadow-sm"
+            inputSize="sm"
+            onChange={(event) => onTomlChange(event.target.value)}
+            spellCheck={false}
+            value={tomlText}
+          />
+        </div>
+      )}
+
+      {/* Stable Bottom Composer */}
+      <div className="pointer-events-none fixed inset-x-4 bottom-4 z-30 flex justify-center">
+        <BorderBeam
+          className="pointer-events-auto w-full max-w-2xl rounded-2xl"
+          length={18}
+          reveal={isRunning}
+          speed={3.2}
+          thickness={1.5}
+        >
+          <div className="flex items-center gap-2 rounded-2xl border border-border-strong bg-background-soft p-1.5 shadow-lg backdrop-blur-xl">
+            {isRunning ? (
+              <>
+                <div className="flex min-w-0 flex-1 items-center gap-2.5 px-3">
+                  <Spinner className="text-sm text-primary" currentColor />
+                  <span className="truncate text-sm font-medium text-foreground-intense">
+                    {liveStatus || "正在推进剧本"}
+                  </span>
+                  <span className="ms-auto shrink-0 font-mono text-xs text-foreground-muted">
+                    {formatElapsed(elapsed)}
+                  </span>
+                </div>
+                <Button onClick={onStop} size="sm" type="button" variant="outline">
+                  停止
+                </Button>
+              </>
+            ) : (
+              <>
+                <Input
+                  aria-label="修改指令"
+                  className="flex-1 border-transparent bg-transparent shadow-none focus-within:ring-0"
+                  inputSize="sm"
+                  onChange={(event) => onInstructionChange(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && instruction.trim()) {
+                      onContinue();
+                    }
+                  }}
+                  placeholder="告诉 AI 接下来怎么改，例如：放大第二场冲突…"
+                  value={instruction}
+                />
+                <Button
+                  disabled={!instruction.trim()}
+                  onClick={() => onContinue()}
+                  size="sm"
+                  type="button"
+                >
+                  <Send2 data-icon="start" />
+                  修改
+                </Button>
+              </>
+            )}
           </div>
-        )}
+        </BorderBeam>
       </div>
-    </Card>
+    </div>
   );
 }

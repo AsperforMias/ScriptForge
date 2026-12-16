@@ -1,0 +1,130 @@
+import type {
+  BeatType,
+  InteriorExterior,
+  JsonValue,
+  Properties,
+  ScreenplayDocument,
+  ScreenplayEntity,
+} from "../types/screenplay";
+
+export const BEAT_TYPES: BeatType[] = ["action", "dialogue", "transition", "note"];
+export const INT_EXT_OPTIONS: InteriorExterior[] = ["INT", "EXT", "INT/EXT"];
+
+export const BEAT_TYPE_LABEL: Record<BeatType, string> = {
+  action: "动作",
+  dialogue: "对白",
+  transition: "转场",
+  note: "备注",
+};
+
+export interface TypeVisualStyle {
+  cssColor: string;
+  dotClass: string;
+  chipClass: string;
+}
+
+const TYPE_STYLES: TypeVisualStyle[] = [
+  {
+    cssColor: "var(--color-chart-1)",
+    dotClass: "bg-chart-1",
+    chipClass: "border-border bg-background text-foreground",
+  },
+  {
+    cssColor: "var(--color-chart-2)",
+    dotClass: "bg-chart-2",
+    chipClass: "border-border bg-background text-foreground",
+  },
+  {
+    cssColor: "var(--color-chart-3)",
+    dotClass: "bg-chart-3",
+    chipClass: "border-border bg-background text-foreground",
+  },
+  {
+    cssColor: "var(--color-chart-4)",
+    dotClass: "bg-chart-4",
+    chipClass: "border-border bg-background text-foreground",
+  },
+  {
+    cssColor: "var(--color-chart-5)",
+    dotClass: "bg-chart-5",
+    chipClass: "border-border bg-background text-foreground",
+  },
+];
+
+export function getEntityTypeStyle(type: string, allTypes: string[]): TypeVisualStyle {
+  const unique = Array.from(new Set(allTypes.map((item) => item.trim()).filter(Boolean)));
+  const index = unique.indexOf(type.trim());
+  if (index >= 0) {
+    return TYPE_STYLES[index % TYPE_STYLES.length];
+  }
+  let hash = 0;
+  for (let i = 0; i < type.length; i++) {
+    hash = (hash * 31 + type.charCodeAt(i)) | 0;
+  }
+  return TYPE_STYLES[Math.abs(hash) % TYPE_STYLES.length];
+}
+
+export function nextId(prefix: string, existing: string[], width = 0): string {
+  const taken = new Set(existing);
+  let index = existing.length + 1;
+  while (true) {
+    const suffix = width > 0 ? String(index).padStart(width, "0") : String(index);
+    const candidate = `${prefix}_${suffix}`;
+    if (!taken.has(candidate)) {
+      return candidate;
+    }
+    index++;
+  }
+}
+
+export function parseChapterList(raw: string): number[] {
+  return raw
+    .split(/[,，\s]+/)
+    .map((part) => Number.parseInt(part.trim(), 10))
+    .filter((value) => Number.isInteger(value) && value > 0);
+}
+
+export function propertyText(value: JsonValue): string {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value) && value.every((item) => typeof item === "string")) {
+    return value.join("、");
+  }
+  return JSON.stringify(value);
+}
+
+export function parsePropertyInput(raw: string): JsonValue {
+  const trimmed = raw.trim();
+  if (trimmed === "true") return true;
+  if (trimmed === "false") return false;
+  if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
+    const parsed = Number(trimmed);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return raw;
+}
+
+export function nextPropertyKey(properties: Properties): string {
+  let index = Object.keys(properties).length + 1;
+  while (Object.prototype.hasOwnProperty.call(properties, `prop_${index}`)) {
+    index++;
+  }
+  return `prop_${index}`;
+}
+
+export function getEntityAppearingScenes(screenplay: ScreenplayDocument, entityId: string) {
+  return screenplay.scenes.filter(
+    (scene) =>
+      scene.slugline.location_id === entityId ||
+      scene.beats.some((beat) => beat.entity_id === entityId),
+  );
+}
+
+export function getEntityRelations(screenplay: ScreenplayDocument, entityId: string) {
+  return screenplay.relations.filter((rel) => rel.from === entityId || rel.to === entityId);
+}
+
+export function getEntityLabel(entities: ScreenplayEntity[], entityId?: string): string {
+  if (!entityId) return "";
+  const found = entities.find((item) => item.id === entityId);
+  return found ? found.name || found.id : entityId;
+}

@@ -4,12 +4,13 @@ import type { LLMRequest, Messages, Program, ToolInfo } from "agent-loop-dsl/src
 import { toolCalls, user } from "agent-loop-dsl/src/lib/msg";
 import { start } from "agent-loop-dsl/src/session";
 import { truncate } from "agent-loop-dsl/src/steps/compaction/truncate";
-import type { GenerateRequest, SourceChapterInput } from "@/types/api";
+import type { AgentStreamEvent, GenerateRequest, SourceChapterInput, TouchedTarget } from "@/types/api";
 import type {
   BeatType,
   InteriorExterior,
   Properties,
   ScreenplayBeat,
+  ScreenplayDocument,
   ScreenplayEntity,
   ScreenplayRelation,
   ScreenplayScene,
@@ -33,6 +34,11 @@ export interface AgentRunResult {
   relations: ScreenplayRelation[];
   scenes: ScreenplayScene[];
   trace: { turns: number; toolCalls: number; summary: string };
+}
+
+export interface AgentRunOptions {
+  signal?: AbortSignal;
+  onEvent?: (event: AgentStreamEvent) => void;
 }
 
 const VALID_BEAT_TYPES: BeatType[] = ["action", "dialogue", "transition", "note"];
@@ -740,18 +746,184 @@ ${existing}${instruction}
 实体类型和属性由你根据原文自行决定；用 upsert_entity / upsert_relation 建立自洽的实体、属性与关系，再通过工具完成拆章、场景与 beats，反复 validate_project 并修复问题，完成后调用 finish。不要把整份 JSON 直接作为回答输出。`;
 }
 
-export async function runScreenplayAgent(req: GenerateRequest): Promise<AgentRunResult> {
-  const baseURL = process.env.LLM_BASE_URL?.trim();
-  const model = process.env.LLM_MODEL?.trim();
-  const apiKey = process.env.LLM_API_KEY?.trim();
+const MUTATING_TOOLS: Record<string, TouchedTarget["kind"]> = {
+  set_chapters: "chapter",
+  upsert_entity: "entity",
+  delete_entity: "entity",
+  upsert_relation: "relation",
+  delete_relation: "relation",
+  upsert_scene: "scene",
+  delete_scene: "scene",
+};
+
+function describeToolCall(name: string, args: JsonObject): { label: string; detail?: string } {
+  switch (name) {
+    case "read_manuscript":
+      return { label: "阅读原文", detail: `偏移 ${asNumber(args.offset, 0)}` };
+    case "search_manuscript":
+      return { label: "检索原文", detail: asString(args.query) || undefined };
+    case "set_chapters": {
+      const count = Array.isArray(args.chapters) ? args.chapters.length : 0;
+      return { label: "拆分章节", detail: count > 0 ? `${count} 章` : undefined };
+    }
+    case "list_chapters":
+      return { label: "查看章节目录" };
+    case "read_chapter":
+      return { label: `阅读第 ${asNumber(args.chapter_index, 1)} 章` };
+    case "search_novel":
+      return { label: "搜索章节", detail: asString(args.query) || undefined };
+    case "get_project":
+      return { label: "检查工程状态" };
+    case "get_scene":
+      return { label: "查看场景", detail: asString(args.id) || undefined };
+    case "upsert_entity":
+      return {
+        label: "更新实体",
+        detail: [asString(args.type), asString(args.name)].filter(Boolean).join(" · ") || undefined,
+      };
+    case "delete_entity":
+      return { label: "删除实体", detail: asString(args.id) || undefined };
+    case "upsert_relation":
+      return {
+        label: "连接关系",
+        detail: asString(args.type) || undefined,
+      };
+    case "delete_relation":
+      return { label: "删除关系", detail: asString(args.id) || undefined };
+    case "upsert_scene":
+      return { label: "编写场景", detail: asString(args.title) || undefined };
+    case "delete_scene":
+      return { label: "删除场景", detail: asString(args.id) || undefined };
+    case "validate_project":
+      return { label: "校验一致性" };
+    case "finish":
+      return { label: "收束交付", detail: asString(args.summary) || undefined };
+    default:
+      return { label: name };
+  }
+}
+
+function summarizeToolResult(name: string, text: string, isError: boolean): { detail?: string; id?: string } {
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    if (isError) {
+      if (Array.isArray(parsed.issues)) {
+        return { detail: `尚有 ${parsed.issues.length} 项待修复` };
+      }
+      if (typeof parsed.error === "string") {
+        return { detail: parsed.error };
+      }
+      return { detail: text.slice(0, 80) };
+    }
+    if (name === "set_chapters" && Array.isArray(parsed.chapters)) {
+      return { detail: `已拆分 ${parsed.chapters.length} 章` };
+    }
+    if (name === "upsert_entity" && parsed.entity && typeof parsed.entity === "object") {
+      const entity = parsed.entity as { id?: string; name?: string; type?: string };
+      return { detail: [entity.type, entity.name].filter(Boolean).join(" · "), id: entity.id };
+    }
+    if (name === "upsert_relation" && parsed.relation && typeof parsed.relation === "object") {
+      const rel = parsed.relation as { id?: string; type?: string };
+      return { detail: rel.type, id: rel.id };
+    }
+    if (name === "upsert_scene" && parsed.scene && typeof parsed.scene === "object") {
+      const scene = parsed.scene as { id?: string; title?: string };
+      return { detail: scene.title, id: scene.id };
+    }
+    if (name === "validate_project") {
+      const issues = Array.isArray(parsed.issues) ? parsed.issues : [];
+      return { detail: issues.length === 0 ? "全部通过" : `${issues.length} 项待调整` };
+    }
+    if (name === "finish" && typeof parsed.summary === "string") {
+      return { detail: parsed.summary };
+    }
+  } catch {
+    if (isError) {
+      return { detail: text.slice(0, 80) };
+    }
+  }
+  return {};
+}
+
+export function buildScreenplayDocument(
+  req: GenerateRequest,
+  draft: Pick<ScreenplayDocument, "entities" | "relations" | "scenes"> & {
+    chapters: SourceChapterInput[];
+  },
+): ScreenplayDocument {
+  const chapters = draft.chapters.length > 0 ? draft.chapters : req.source.chapters;
+  return {
+    version: "1.0",
+    source: {
+      title: req.source.title,
+      author: req.source.author || undefined,
+      language: "zh-CN",
+      chapter_count: chapters.length,
+      chapters: chapters.map((chapter, index) => ({
+        index: index + 1,
+        title: chapter.title,
+      })),
+    },
+    adaptation: {
+      style: req.adaptation.style,
+      audience: req.adaptation.audience || undefined,
+      notes: req.adaptation.notes,
+    },
+    entities: structuredClone(draft.entities),
+    relations: structuredClone(draft.relations),
+    scenes: structuredClone(draft.scenes),
+  };
+}
+
+export async function runScreenplayAgent(
+  req: GenerateRequest,
+  options: AgentRunOptions = {},
+): Promise<AgentRunResult> {
+  const baseURL = (process.env.OPENAI_BASE_URL ?? process.env.LLM_BASE_URL)?.trim();
+  const model = (process.env.OPENAI_MODEL ?? process.env.LLM_MODEL)?.trim();
+  const apiKey = (process.env.OPENAI_API_KEY ?? process.env.LLM_API_KEY)?.trim();
   if (!baseURL || !model || !apiKey) {
-    throw new GenerationError("需要配置 LLM_BASE_URL、LLM_MODEL 和 LLM_API_KEY", 500);
+    throw new GenerationError("需要配置 OPENAI_BASE_URL、OPENAI_MODEL 和 OPENAI_API_KEY", 500);
   }
 
   const state = emptyState(req);
   const handlers = buildTools(state);
-  const world = createResponsesWorld({ baseURL, model, apiKey, handlers });
-  const fuel = Math.max(10, asNumber(Number(process.env.AGENT_FUEL), 120));
+  let currentTurn = 1;
+  const emit = options.onEvent;
+
+  const world = createResponsesWorld({
+    baseURL,
+    model,
+    apiKey,
+    handlers,
+    onToolStart(call) {
+      const { label, detail } = describeToolCall(call.name, call.arguments);
+      emit?.({ type: "tool_start", id: call.id, turn: currentTurn, name: call.name, label, detail });
+    },
+    onToolEnd(call, res) {
+      const { label } = describeToolCall(call.name, call.arguments);
+      const summary = summarizeToolResult(call.name, res.text, res.isError);
+      emit?.({
+        type: "tool_end",
+        id: call.id,
+        turn: currentTurn,
+        name: call.name,
+        label,
+        ok: !res.isError,
+        detail: summary.detail,
+      });
+      const touchedKind = MUTATING_TOOLS[call.name];
+      if (!res.isError && touchedKind && emit) {
+        emit({
+          type: "state",
+          screenplay: buildScreenplayDocument(req, state),
+          touched: { kind: touchedKind, id: summary.id },
+        });
+      }
+    },
+  });
+
+  const fuel = Math.max(10, asNumber(Number(process.env.AGENT_FUEL), 200));
   const windowTokens = Math.max(8000, asNumber(Number(process.env.AGENT_CONTEXT_WINDOW), 120000));
   const io = guard(world, { fuel });
   const task = buildTask(req, Boolean(req.project), state);
@@ -765,6 +937,12 @@ export async function runScreenplayAgent(req: GenerateRequest): Promise<AgentRun
     let history: Messages = [session.task];
 
     for (let turn = 1; ; turn++) {
+      if (run.signal?.aborted) {
+        throw new GenerationError("已停止生成", 499);
+      }
+      currentTurn = turn;
+      emit?.({ type: "turn", turn });
+
       const reply = await session.query(history);
       if (session.isOverflow(reply)) {
         const smaller = await session.recover(history, turn);
@@ -799,7 +977,7 @@ export async function runScreenplayAgent(req: GenerateRequest): Promise<AgentRun
     }
   };
 
-  const result = await program(task, { io, window: contextWindow });
+  const result = await program(task, { io, window: contextWindow, signal: options.signal });
   const totalToolCalls = result.messages.reduce((sum, message) => {
     if (message.role === "assistant" && Array.isArray(message.content)) {
       return sum + message.content.filter((part) => part.type === "toolCall").length;

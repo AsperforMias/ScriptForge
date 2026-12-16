@@ -23,14 +23,14 @@ Key product invariants:
 4. `app/api/generate/route.ts` validates request shape (title/style required; non-empty `raw_text` or ≥3 complete chapters; project arrays `entities/relations/scenes` when continuing). Bad input → 400; `GenerationError.status` otherwise; fallback 500. Route runs on Node (`export const runtime = "nodejs"`).
 5. `src/server/generate.ts` calls `runScreenplayAgent(req)`, then rebuilds top-level `source` and `adaptation` from the request and returns `{ screenplay, agent }`.
 6. `src/server/screenplay-agent.ts` builds an in-memory `AgentState` and runs the agent loop.
-7. `src/server/responses-world.ts` implements the `agent-loop-dsl` `World` against the Responses API. All model calls use `POST ${LLM_BASE_URL}/responses`; never add chat-completions calls.
+7. `src/server/responses-world.ts` implements the `agent-loop-dsl` `World` against the Responses API. All model calls use `POST ${OPENAI_BASE_URL}/responses`; never add chat-completions calls.
 8. Result JSON is serialized to TOML by `src/lib/formats.ts`; edits are parsed back to JSON; export/copy operate on TOML.
 
 ### Agent loop and tools
 
 - Core loop is `agent-loop-dsl` (GitHub dep `mizorewww/agent-loop-dsl`), not a hand-written model-call loop. Imported from deep paths like `agent-loop-dsl/src/session`, `src/core/run`, `src/core/types`, `src/lib/msg`.
 - `runScreenplayAgent`:
-  - `guard(world, { fuel })` limits total LLM/tool steps (`AGENT_FUEL`, default 120, min 10).
+  - `guard(world, { fuel })` limits total LLM/tool steps (`AGENT_FUEL`, default 200, min 10).
   - `start(task, run, { system, remember: truncate(...) })` + explicit program loop.
   - Each turn: `session.query(history)` → overflow recovery via `session.recover` → `session.execute(reply, history, turn, { parallel: false })` → stop on `state.finished`; if reply has no tool calls, validate and either finish or inject a user nudge listing issues; otherwise `session.remember`.
   - `AGENT_CONTEXT_WINDOW` (default 120000, min 8000) controls compaction.
@@ -81,7 +81,7 @@ Key product invariants:
 Package manager is **npm** (`package-lock.json`; no pnpm/yarn/bun lockfiles).
 
 ```bash
-cp .env.local.example .env.local   # fill LLM_BASE_URL, LLM_MODEL, LLM_API_KEY
+cp .env.local.example .env.local   # fill OPENAI_BASE_URL, OPENAI_MODEL, OPENAI_API_KEY
 npm install
 npm run dev                        # http://localhost:3000
 npm run build                      # production build + TypeScript check
@@ -96,10 +96,10 @@ npx tsc --noEmit -p tsconfig.json
 ```
 
 Env vars (`.env.local.example`):
-- Required: `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY`
-- Optional: `AGENT_FUEL` (120), `AGENT_CONTEXT_WINDOW` (120000)
+- Required: `OPENAI_BASE_URL`, `OPENAI_MODEL`, `OPENAI_API_KEY`
+- Optional: `AGENT_FUEL` (200), `AGENT_CONTEXT_WINDOW` (120000)
 
-The app expects a Responses API-compatible endpoint. `LLM_BASE_URL` is the base URL; requests go to `${LLM_BASE_URL}/responses`.
+The app expects a Responses API-compatible endpoint. `OPENAI_BASE_URL` is the base URL; requests go to `${OPENAI_BASE_URL}/responses`.
 
 ## Code Conventions & Common Patterns
 
@@ -141,12 +141,13 @@ The app expects a Responses API-compatible endpoint. `LLM_BASE_URL` is the base 
 
 ### Testing / verification pattern
 
-- For manual agent testing, start a Responses API-compatible mock server and run:
+- For manual agent testing, point `OPENAI_BASE_URL`, `OPENAI_MODEL`, and `OPENAI_API_KEY` at a Responses API-compatible endpoint, run `npm run start`, then exercise `/api/generate` with `Accept: text/event-stream`:
   ```bash
-  LLM_BASE_URL=http://127.0.0.1:PORT LLM_MODEL=test-model LLM_API_KEY=test-key npm run start -- -p 3131
-  curl -X POST http://127.0.0.1:3131/api/generate -H 'Content-Type: application/json' --data '...'
+  curl -N -X POST http://127.0.0.1:3000/api/generate \
+    -H 'Content-Type: application/json' -H 'Accept: text/event-stream' \
+    --data @payload.json
   ```
-  Scripted Responses output can return `function_call` items; tool results are sent back as `function_call_output` on the next turn. Verify raw TXT flow includes `read_manuscript`/`search_manuscript`/`set_chapters` and final `finish`.
+  Verify the raw TXT flow includes `read_manuscript`/`search_manuscript`/`set_chapters` and ends with a successful `finish` before `done`.
 - Note for TS/deep imports: `serverExternalPackages` in `next.config.ts` keeps `quickjs-wasi` and `@earendil-works/pi-*` external; `transpilePackages` includes `agent-loop-dsl`.
 
 ## Important Files
@@ -181,7 +182,6 @@ The app expects a Responses API-compatible endpoint. `LLM_BASE_URL` is the base 
 - When changing app behavior, verify with:
   - `npm run build`
   - manual UI flow in browser: load a preset or import TXT, generate, edit structured fields/TOML, import/export, continue with a follow-up instruction, refresh to confirm localStorage restore
-  - scripted Responses API mock for agent behavior (tool calls, `set_chapters`, validation, `finish`) when no real provider key is available
 - For any schema/agent change, exercise validation issues intentionally (missing chapter split, bad relation target, missing entity reference, invalid scene chapter) and ensure `finish` remains blocked until resolved.
 - No coverage expectations exist. If adding tests, deterministic unit tests for `formats.ts`, `mapper.ts`, request validation, `validateProject`, and Responses API input/output conversion are the highest-value gaps; keep realistic novel fixtures in `test/`.
 - PR template (`.github/pull_request_template.md`) requires `## Summary`, `## Why`, and `## Test` (how verified).

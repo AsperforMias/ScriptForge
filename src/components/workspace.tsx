@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { BackgroundPattern } from "@appica/ui-react/background-pattern";
-import { Robot } from "@appica/icons-react";
+import { useToastManager } from "@appica/ui-react/toast";
 import {
   blankWorkspaceFormValues,
   cloneWorkspaceFormValues,
@@ -17,10 +17,12 @@ import { mapDraftToGenerateRequest } from "../features/workspace/mapper";
 import { downloadTextFile } from "../lib/download";
 import { getErrorMessage } from "../lib/format";
 import { screenplayToToml, tomlToScreenplay } from "../lib/formats";
-import { generateScreenplay } from "../lib/http";
+import { streamScreenplay } from "../lib/http";
+import type { AgentStreamEvent, TouchedTarget } from "../types/api";
 import type { ScreenplayDocument } from "../types/screenplay";
-import { NovelPanel } from "./novel-panel";
-import { ResultPanel, type Notice } from "./result-panel";
+import { ResultPanel, type ActivityEntry, type StudioTab } from "./result-panel";
+import { SourceDrawer } from "./source-drawer";
+import { StudioHeader } from "./studio-header";
 
 const STORAGE_KEY = "scriptforge:workspace:v3";
 
@@ -40,26 +42,30 @@ function loadStoredWorkspace(): StoredWorkspace | null {
   }
   try {
     const parsed = JSON.parse(raw) as Partial<StoredWorkspace> | null;
-    if (!parsed || typeof parsed !== "object" || !parsed.draft || !Array.isArray(parsed.draft.chapters)) {
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      !parsed.draft ||
+      !Array.isArray(parsed.draft.chapters)
+    ) {
       return null;
     }
     const base = cloneWorkspaceFormValues(defaultWorkspaceFormValues);
     const rawDraft = parsed.draft as Partial<WorkspaceFormValues>;
     const rawChapters = Array.isArray(rawDraft.chapters) ? rawDraft.chapters : [];
-    const draft: WorkspaceFormValues = {
-      title: typeof rawDraft.title === "string" ? rawDraft.title : base.title,
-      author: typeof rawDraft.author === "string" ? rawDraft.author : base.author,
-      style: typeof rawDraft.style === "string" ? rawDraft.style : base.style,
-      audience: typeof rawDraft.audience === "string" ? rawDraft.audience : base.audience,
-      notesText: typeof rawDraft.notesText === "string" ? rawDraft.notesText : base.notesText,
-      rawText: typeof rawDraft.rawText === "string" ? rawDraft.rawText : undefined,
-      chapters: rawChapters.map((chapter) => ({
-        title: typeof chapter?.title === "string" ? chapter.title : "",
-        content: typeof chapter?.content === "string" ? chapter.content : "",
-      })),
-    };
     return {
-      draft,
+      draft: {
+        title: typeof rawDraft.title === "string" ? rawDraft.title : base.title,
+        author: typeof rawDraft.author === "string" ? rawDraft.author : base.author,
+        style: typeof rawDraft.style === "string" ? rawDraft.style : base.style,
+        audience: typeof rawDraft.audience === "string" ? rawDraft.audience : base.audience,
+        notesText: typeof rawDraft.notesText === "string" ? rawDraft.notesText : base.notesText,
+        rawText: typeof rawDraft.rawText === "string" ? rawDraft.rawText : undefined,
+        chapters: rawChapters.map((chapter) => ({
+          title: typeof chapter?.title === "string" ? chapter.title : "",
+          content: typeof chapter?.content === "string" ? chapter.content : "",
+        })),
+      },
       originalToml: typeof parsed.originalToml === "string" ? parsed.originalToml : "",
       tomlText: typeof parsed.tomlText === "string" ? parsed.tomlText : "",
     };
@@ -73,26 +79,47 @@ function hasSourceContent(draft: WorkspaceFormValues) {
     return true;
   }
   return (
-    draft.chapters.filter((chapter) => chapter.title.trim().length > 0 && chapter.content.trim().length > 0)
-      .length >= 3
+    draft.chapters.filter(
+      (chapter) => chapter.title.trim().length > 0 && chapter.content.trim().length > 0,
+    ).length >= 3
   );
 }
 
+function formatNow(): string {
+  const now = new Date();
+  return `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}:${String(now.getSeconds()).padStart(2, "0")}`;
+}
+
 export function Workspace() {
+  const toast = useToastManager();
+
   const [draft, setDraft] = useState<WorkspaceFormValues>(() =>
     cloneWorkspaceFormValues(defaultWorkspaceFormValues),
   );
   const [hydrated, setHydrated] = useState(false);
   const [saveStatus, setSaveStatus] = useState<"idle" | "saved">("idle");
+
   const [screenplay, setScreenplay] = useState<ScreenplayDocument | null>(null);
   const [originalToml, setOriginalToml] = useState("");
   const [tomlText, setTomlText] = useState("");
   const [tomlError, setTomlError] = useState("");
+
+  const [activeTab, setActiveTab] = useState<StudioTab>("script");
+  const [selectedSceneId, setSelectedSceneId] = useState<string | null>(null);
+  const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
+  const [selectedRelationId, setSelectedRelationId] = useState<string | null>(null);
+  const [sourceDrawerOpen, setSourceDrawerOpen] = useState(false);
+
   const [instruction, setInstruction] = useState("");
   const [isRunning, setIsRunning] = useState(false);
-  const [runKind, setRunKind] = useState<"generate" | "continue" | null>(null);
+  const [liveStatus, setLiveStatus] = useState("");
+  const [activities, setActivities] = useState<ActivityEntry[]>([]);
+  const [touched, setTouched] = useState<TouchedTarget | null>(null);
   const [formError, setFormError] = useState("");
-  const [notice, setNotice] = useState<Notice | null>(null);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const touchedTimerRef = useRef<number | null>(null);
+  const scriptFileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     const stored = loadStoredWorkspace();
@@ -102,7 +129,9 @@ export function Workspace() {
       setTomlText(stored.tomlText);
       if (stored.tomlText.trim()) {
         try {
-          setScreenplay(tomlToScreenplay(stored.tomlText));
+          const parsed = tomlToScreenplay(stored.tomlText);
+          setScreenplay(parsed);
+          setSelectedSceneId(parsed.scenes[0]?.id ?? null);
         } catch (error) {
           setTomlError(getErrorMessage(error));
         }
@@ -112,9 +141,7 @@ export function Workspace() {
   }, []);
 
   useEffect(() => {
-    if (!hydrated) {
-      return;
-    }
+    if (!hydrated) return;
     setSaveStatus("idle");
     const timer = window.setTimeout(() => {
       const payload: StoredWorkspace = { draft, originalToml, tomlText };
@@ -123,6 +150,24 @@ export function Workspace() {
     }, 300);
     return () => window.clearTimeout(timer);
   }, [hydrated, draft, originalToml, tomlText]);
+
+  const notify = useCallback(
+    (title: string, description?: string, type: "success" | "error" | "info" = "info") => {
+      toast.add({ title, description, type });
+    },
+    [toast],
+  );
+
+  const flashTouched = useCallback((target?: TouchedTarget) => {
+    if (!target) return;
+    setTouched(target);
+    if (touchedTimerRef.current) {
+      window.clearTimeout(touchedTimerRef.current);
+    }
+    touchedTimerRef.current = window.setTimeout(() => {
+      setTouched(null);
+    }, 2200);
+  }, []);
 
   const activePresetId = findMatchingWorkspaceSamplePresetId(draft);
 
@@ -139,24 +184,57 @@ export function Workspace() {
     setFormError("");
   }
 
-  async function handleImportTxt(file: File) {
-    try {
-      const text = await file.text();
-      if (!text.trim()) {
-        setFormError("TXT 文件内容为空。");
-        return;
-      }
-      setFormError("");
-      setDraft((current) => ({
-        ...current,
-        rawText: text,
-        title: current.title.trim() ? current.title : file.name.replace(/\.[^.]+$/, ""),
-      }));
-      setNotice({ tone: "info", title: "已导入 TXT" });
-    } catch (error) {
-      setNotice({ tone: "error", title: "导入失败", description: getErrorMessage(error) });
-    }
+  function handleNewProject() {
+    if (isRunning) return;
+    setScreenplay(null);
+    setOriginalToml("");
+    setTomlText("");
+    setTomlError("");
+    setSelectedSceneId(null);
+    setSelectedEntityId(null);
+    setSelectedRelationId(null);
+    setActivities([]);
+    setActiveTab("script");
   }
+
+  const handleImportTxt = useCallback(
+    async (file: File) => {
+      try {
+        const text = await file.text();
+        if (!text.trim()) {
+          setFormError("TXT 文件内容为空。");
+          return;
+        }
+        setFormError("");
+        setDraft((current) => ({
+          ...current,
+          rawText: text,
+          title: current.title.trim() ? current.title : file.name.replace(/\.[^.]+$/, ""),
+        }));
+        notify("已导入原文", `${file.name} · ${text.length.toLocaleString()} 字`, "success");
+      } catch (error) {
+        notify("导入失败", getErrorMessage(error), "error");
+      }
+    },
+    [notify],
+  );
+
+  const handleImportToml = useCallback(
+    async (file: File) => {
+      try {
+        const text = await file.text();
+        const parsed = tomlToScreenplay(text);
+        setTomlText(text);
+        setScreenplay(parsed);
+        setSelectedSceneId(parsed.scenes[0]?.id ?? null);
+        setTomlError("");
+        notify("已导入剧本", file.name, "success");
+      } catch (error) {
+        notify("导入失败", `${file.name} 无法解析：${getErrorMessage(error)}`, "error");
+      }
+    },
+    [notify],
+  );
 
   function handleClearRawText() {
     setDraft((current) => ({
@@ -169,61 +247,140 @@ export function Workspace() {
     }));
   }
 
+  function handleStop() {
+    abortRef.current?.abort();
+  }
+
   async function runAgent(
     kind: "generate" | "continue",
-    options?: { project?: ScreenplayDocument; instruction?: string },
+    options?: {
+      draftOverride?: WorkspaceFormValues;
+      project?: ScreenplayDocument;
+      instruction?: string;
+    },
   ) {
-    if (!hasSourceContent(draft)) {
+    const targetDraft = options?.draftOverride ?? draft;
+    if (!hasSourceContent(targetDraft)) {
       setFormError("至少需要填写完整的 3 个章节，或导入 TXT 原文。");
       return;
     }
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setFormError("");
-    setNotice(null);
     setIsRunning(true);
-    setRunKind(kind);
+    setLiveStatus(kind === "continue" ? "正在分析修改指令" : "正在启动改编");
+    setActivities([]);
+
+    const handleEvent = (event: AgentStreamEvent) => {
+      switch (event.type) {
+        case "turn":
+          setLiveStatus(`正在思考（第 ${event.turn} 轮）`);
+          break;
+        case "tool_start":
+          setLiveStatus(
+            `第 ${event.turn} 轮 · ${event.label}${event.detail ? ` · ${event.detail}` : ""}`,
+          );
+          setActivities((prev) => [
+            ...prev,
+            {
+              id: `${event.turn}:${event.id}`,
+              turn: event.turn,
+              label: event.label,
+              detail: event.detail,
+              status: "running",
+              timestamp: formatNow(),
+            },
+          ]);
+          break;
+        case "tool_end":
+          setActivities((prev) =>
+            prev.map((item) =>
+              item.id === `${event.turn}:${event.id}`
+                ? {
+                    ...item,
+                    status: event.ok ? "done" : "error",
+                    detail: event.detail ?? item.detail,
+                  }
+                : item,
+            ),
+          );
+          break;
+        case "state": {
+          const nextDoc = event.screenplay;
+          setScreenplay(nextDoc);
+          setTomlText(screenplayToToml(nextDoc));
+          setTomlError("");
+          flashTouched(event.touched);
+          if (event.touched?.kind === "scene" && event.touched.id) {
+            setSelectedSceneId(event.touched.id);
+          } else if (nextDoc.scenes.length > 0) {
+            setSelectedSceneId((cur) => cur ?? nextDoc.scenes[0]?.id ?? null);
+          }
+          break;
+        }
+        case "done": {
+          const nextDoc = event.response.screenplay;
+          const nextToml = screenplayToToml(nextDoc);
+          setScreenplay(nextDoc);
+          setOriginalToml(nextToml);
+          setTomlText(nextToml);
+          setTomlError("");
+          if (nextDoc.scenes.length > 0) {
+            setSelectedSceneId((cur) =>
+              cur && nextDoc.scenes.some((s) => s.id === cur) ? cur : nextDoc.scenes[0].id,
+            );
+          }
+          break;
+        }
+        case "error":
+          setLiveStatus(event.message);
+          break;
+      }
+    };
 
     try {
-      const payload = mapDraftToGenerateRequest(draft);
+      const payload = mapDraftToGenerateRequest(targetDraft);
       if (options?.project) {
         payload.project = options.project;
       }
-      if (options?.instruction?.trim()) {
-        payload.instruction = options.instruction.trim();
+      const nextInstruction = options?.instruction?.trim();
+      if (nextInstruction) {
+        payload.instruction = nextInstruction;
       }
-      const response = await generateScreenplay(payload);
-      const nextToml = screenplayToToml(response.screenplay);
-      setScreenplay(response.screenplay);
-      setOriginalToml(nextToml);
-      setTomlText(nextToml);
-      setTomlError("");
+
+      await streamScreenplay(payload, {
+        signal: controller.signal,
+        onEvent: handleEvent,
+      });
+
       if (kind === "continue") {
         setInstruction("");
       }
-      setNotice({
-        tone: "success",
-        title: kind === "continue" ? "修改已完成" : "剧本初稿已生成",
-      });
+      notify(kind === "continue" ? "修改已完成" : "剧本初稿已生成", undefined, "success");
     } catch (error) {
-      setNotice({ tone: "error", title: "生成失败", description: getErrorMessage(error) });
+      if (controller.signal.aborted) {
+        notify("已停止运行", "当前已生成的进度已保留", "info");
+      } else {
+        notify("生成失败", getErrorMessage(error), "error");
+      }
     } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
       setIsRunning(false);
-      setRunKind(null);
+      setLiveStatus("");
     }
   }
 
-  function handleGenerate() {
-    void runAgent("generate");
-  }
-
-  function handleRegenerate() {
-    void runAgent("generate");
-  }
-
-  function handleContinue() {
-    if (!screenplay) {
-      return;
-    }
-    void runAgent("continue", { project: screenplay, instruction });
+  function handleContinue(customInstruction?: string) {
+    if (!screenplay) return;
+    const text = (customInstruction ?? instruction).trim();
+    if (!text) return;
+    setInstruction(text);
+    void runAgent("continue", { project: screenplay, instruction: text });
   }
 
   function handleScreenplayChange(next: ScreenplayDocument) {
@@ -240,117 +397,127 @@ export function Workspace() {
       return;
     }
     try {
-      setScreenplay(tomlToScreenplay(value));
+      const parsed = tomlToScreenplay(value);
+      setScreenplay(parsed);
       setTomlError("");
     } catch (error) {
       setTomlError(getErrorMessage(error));
     }
   }
 
-  async function handleImportToml(file: File) {
-    try {
-      const text = await file.text();
-      const parsed = tomlToScreenplay(text);
-      setTomlText(text);
-      setScreenplay(parsed);
-      setTomlError("");
-      setNotice({ tone: "success", title: "已导入" });
-    } catch (error) {
-      setNotice({ tone: "error", title: "导入失败", description: `${file.name} 无法解析：${getErrorMessage(error)}` });
-    }
-  }
-
   function handleExportToml() {
-    if (!tomlText.trim()) {
-      return;
-    }
+    if (!tomlText.trim()) return;
     try {
       tomlToScreenplay(tomlText);
     } catch (error) {
-      setNotice({ tone: "error", title: "导出失败", description: `当前文本无法解析：${getErrorMessage(error)}` });
+      notify("导出失败", `当前文本无法解析：${getErrorMessage(error)}`, "error");
       return;
     }
-    downloadTextFile("screenplay.toml", tomlText);
-    setNotice({ tone: "success", title: "已导出" });
+    const baseName = (screenplay?.source.title || draft.title || "screenplay")
+      .trim()
+      .replace(/[\\/:*?"<>|]+/g, "-");
+    downloadTextFile(`${baseName}.toml`, tomlText);
+    notify("已导出", `${baseName}.toml`, "success");
   }
 
-  async function handleCopyToml() {
-    try {
-      await navigator.clipboard.writeText(tomlText);
-      setNotice({ tone: "success", title: "已复制" });
-    } catch (error) {
-      setNotice({ tone: "error", title: "复制失败", description: getErrorMessage(error) });
-    }
-  }
-
-  function handleReset() {
-    if (!originalToml) {
-      return;
-    }
+  function handleResetOriginal() {
+    if (!originalToml) return;
     setTomlText(originalToml);
     setTomlError("");
     try {
-      setScreenplay(tomlToScreenplay(originalToml));
+      const parsed = tomlToScreenplay(originalToml);
+      setScreenplay(parsed);
+      setSelectedSceneId(parsed.scenes[0]?.id ?? null);
     } catch {
       setScreenplay(null);
     }
-    setNotice({ tone: "info", title: "已恢复初稿" });
+    notify("已恢复初稿", undefined, "info");
   }
 
   return (
-    <BackgroundPattern variant="dots" cellSize={18} className="min-h-screen bg-background-subtle">
-      <header className="sticky top-0 z-30 border-b border-border-muted bg-background-soft backdrop-blur-xl">
-        <div className="mx-auto flex h-14 max-w-screen-2xl items-center justify-between gap-4 px-4 lg:px-6">
-          <div className="flex items-center gap-3">
-            <span className="flex size-8 items-center justify-center rounded-xl bg-primary text-primary-foreground">
-              <Robot className="size-4" />
-            </span>
-            <span className="text-base font-semibold tracking-tight">ScriptForge</span>
-          </div>
-          <div aria-live="polite" className="flex items-center gap-2 text-xs text-foreground-muted">
-            <span
-              className={`size-1.5 rounded-full ${
-                saveStatus === "saved" ? "bg-success" : "bg-foreground-subtle"
-              }`}
-            />
-            {saveStatus === "saved" ? "已保存" : hydrated ? "保存中…" : "载入中…"}
-          </div>
-        </div>
-      </header>
+    <BackgroundPattern
+      cellSize={20}
+      className="flex min-h-screen flex-col bg-background-subtle lg:h-screen lg:overflow-hidden"
+      variant="dots"
+    >
+      <StudioHeader
+        activeTab={activeTab}
+        hasDocument={Boolean(tomlText.trim())}
+        hasOriginal={Boolean(originalToml)}
+        hasScreenplay={Boolean(screenplay)}
+        hydrated={hydrated}
+        isRunning={isRunning}
+        onExport={handleExportToml}
+        onImport={() => scriptFileInputRef.current?.click()}
+        onNewProject={handleNewProject}
+        onOpenSource={() => setSourceDrawerOpen(true)}
+        onResetOriginal={handleResetOriginal}
+        onTabChange={setActiveTab}
+        projectTitle={screenplay?.source.title || draft.title}
+        saveStatus={saveStatus}
+      />
 
-      <main className="mx-auto grid max-w-screen-2xl grid-cols-1 gap-5 px-4 py-5 lg:grid-cols-[400px_minmax(0,1fr)] lg:px-6">
-        <NovelPanel
-          activePresetId={activePresetId}
-          draft={draft}
-          error={formError}
-          isRunning={isRunning}
-          onClearRawText={handleClearRawText}
-          onDraftChange={setDraft}
-          onGenerate={handleGenerate}
-          onImportTxt={(file) => void handleImportTxt(file)}
-          onLoadPreset={handleLoadPreset}
-          onResetBlank={handleResetBlank}
-        />
+      <input
+        accept=".toml,text/plain"
+        className="hidden"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          if (file) void handleImportToml(file);
+          event.target.value = "";
+        }}
+        ref={scriptFileInputRef}
+        type="file"
+      />
+
+      <main className="flex min-h-0 flex-1 flex-col lg:overflow-hidden">
         <ResultPanel
+          activePresetId={activePresetId}
+          activeTab={activeTab}
+          activities={activities}
+          draft={draft}
+          formError={formError}
           instruction={instruction}
           isRunning={isRunning}
-          notice={notice}
+          liveStatus={liveStatus}
+          onClearRawText={handleClearRawText}
           onContinue={handleContinue}
-          onCopyToml={handleCopyToml}
-          onExportToml={handleExportToml}
-          onImportToml={(file) => void handleImportToml(file)}
+          onDraftChange={setDraft}
+          onGenerate={() => void runAgent("generate")}
+          onImportScript={() => scriptFileInputRef.current?.click()}
+          onImportTxt={(file) => void handleImportTxt(file)}
           onInstructionChange={setInstruction}
-          onRegenerate={handleRegenerate}
-          onReset={handleReset}
           onScreenplayChange={handleScreenplayChange}
+          onSelectEntity={setSelectedEntityId}
+          onSelectPreset={handleLoadPreset}
+          onSelectRelation={setSelectedRelationId}
+          onSelectScene={setSelectedSceneId}
+          onStop={handleStop}
+          onTabChange={setActiveTab}
           onTomlChange={handleTomlChange}
-          originalToml={originalToml}
-          runKind={runKind}
           screenplay={screenplay}
+          selectedEntityId={selectedEntityId}
+          selectedRelationId={selectedRelationId}
+          selectedSceneId={selectedSceneId}
           tomlError={tomlError}
           tomlText={tomlText}
+          touched={touched}
         />
       </main>
+
+      <SourceDrawer
+        activePresetId={activePresetId}
+        draft={draft}
+        isRunning={isRunning}
+        onClearRawText={handleClearRawText}
+        onDraftChange={setDraft}
+        onImportTxt={(file) => void handleImportTxt(file)}
+        onLoadPreset={handleLoadPreset}
+        onOpenChange={setSourceDrawerOpen}
+        onRegenerate={() => void runAgent("generate")}
+        onResetBlank={handleResetBlank}
+        open={sourceDrawerOpen}
+        splitChapters={screenplay?.source.chapters}
+      />
     </BackgroundPattern>
   );
 }

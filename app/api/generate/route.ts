@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { GenerationError, generateScreenplay } from "@/server/generate";
-import type { GenerateRequest } from "@/types/api";
+import type { AgentStreamEvent, GenerateRequest } from "@/types/api";
 
 export const runtime = "nodejs";
 
@@ -43,13 +43,59 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: message }, { status: 400 });
   }
 
-  try {
-    const result = await generateScreenplay(req);
-    return NextResponse.json(result);
-  } catch (error) {
-    const status = error instanceof GenerationError ? error.status : 500;
-    const message = error instanceof Error ? error.message : "生成失败";
-    console.error("generate failed", error);
-    return NextResponse.json({ error: message }, { status });
+  const wantsStream = request.headers.get("accept")?.includes("text/event-stream") ?? false;
+  if (!wantsStream) {
+    try {
+      const result = await generateScreenplay(req, { signal: request.signal });
+      return NextResponse.json(result);
+    } catch (error) {
+      const status = error instanceof GenerationError ? error.status : 500;
+      const message = error instanceof Error ? error.message : "生成失败";
+      console.error("generate failed", error);
+      return NextResponse.json({ error: message }, { status });
+    }
   }
+
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      let closed = false;
+      const send = (event: AgentStreamEvent) => {
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+        } catch {
+          closed = true;
+        }
+      };
+
+      try {
+        const response = await generateScreenplay(req, {
+          signal: request.signal,
+          onEvent: send,
+        });
+        send({ type: "done", response });
+      } catch (error) {
+        if (!request.signal.aborted) {
+          const message = error instanceof Error ? error.message : "生成失败";
+          console.error("generate stream failed", error);
+          send({ type: "error", message });
+        }
+      } finally {
+        if (!closed) {
+          closed = true;
+          controller.close();
+        }
+      }
+    },
+  });
+
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    },
+  });
 }

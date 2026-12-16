@@ -20,6 +20,8 @@ export interface ResponsesWorldOptions {
   model: string;
   apiKey: string;
   handlers: AgentToolHandler[];
+  onToolStart?: (call: ToolCall) => void;
+  onToolEnd?: (call: ToolCall, result: { text: string; isError: boolean }) => void;
 }
 
 function contentText(content: unknown): string {
@@ -187,7 +189,7 @@ function parseAssistantReply(
 }
 
 export function createResponsesWorld(options: ResponsesWorldOptions): World {
-  const { baseURL, model, apiKey, handlers } = options;
+  const { baseURL, model, apiKey, handlers, onToolStart, onToolEnd } = options;
   const tools = handlers.map((handler) => handler.info);
   const modelInfo: Model<Api> = {
     id: model,
@@ -253,13 +255,16 @@ export function createResponsesWorld(options: ResponsesWorldOptions): World {
     },
 
     async tool(call: ToolCall, _ctx): Promise<ToolResult> {
+      onToolStart?.(call);
       const handler = handlers.find((item) => item.info.name === call.name);
       if (!handler) {
+        const text = `未知工具: ${call.name}`;
+        onToolEnd?.(call, { text, isError: true });
         return {
           role: "toolResult",
           toolCallId: call.id,
           toolName: call.name,
-          content: [{ type: "text", text: `未知工具: ${call.name}` }],
+          content: [{ type: "text", text }],
           isError: true,
           timestamp: Date.now(),
         };
@@ -267,20 +272,24 @@ export function createResponsesWorld(options: ResponsesWorldOptions): World {
 
       try {
         const result = await handler.run(call.arguments);
+        const isError = Boolean(result.isError);
+        onToolEnd?.(call, { text: result.text, isError });
         return {
           role: "toolResult",
           toolCallId: call.id,
           toolName: call.name,
           content: [{ type: "text", text: result.text }],
-          isError: Boolean(result.isError),
+          isError,
           timestamp: Date.now(),
         };
       } catch (error) {
+        const text = error instanceof Error ? error.message : "工具执行失败";
+        onToolEnd?.(call, { text, isError: true });
         return {
           role: "toolResult",
           toolCallId: call.id,
           toolName: call.name,
-          content: [{ type: "text", text: error instanceof Error ? error.message : "工具执行失败" }],
+          content: [{ type: "text", text }],
           isError: true,
           timestamp: Date.now(),
         };
