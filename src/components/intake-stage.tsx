@@ -1,7 +1,7 @@
 "use client";
 
-import Image from "next/image";
 import { Textarea } from "@appica/ui-react/textarea";
+import { CinemaWallpaper } from "@/components/cinema-wallpaper";
 
 interface IntakeStageProps {
   ready: boolean;
@@ -12,9 +12,7 @@ interface IntakeStageProps {
 
 export function IntakeStage({ ready, text, onText, onRead }: IntakeStageProps) {
   return <>
-    <div className="cinema-art">
-      <Image alt="" src="/coast.webp" fill unoptimized preload className="object-cover" />
-    </div>
+    <CinemaWallpaper />
     <h1 className="cinema-title book-type">从小说到剧本。</h1>
     <footer className="agent-dock" aria-busy={!ready}>
       <div className="agent-column agent-composer">
