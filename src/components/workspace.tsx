@@ -21,6 +21,7 @@ import { downloadTextFile } from "../lib/download";
 import { getErrorMessage } from "../lib/format";
 import { screenplayToToml, tomlToScreenplay } from "../lib/formats";
 import { generateScreenplay } from "../lib/http";
+import type { AgentTrace } from "../types/api";
 import type { ScreenplayDocument } from "../types/screenplay";
 
 type ResultNoticeTone = "info" | "success" | "error";
@@ -77,6 +78,8 @@ export function Workspace() {
   const [editedTomlText, setEditedTomlText] = useState("");
   const [tomlError, setTomlError] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
+  const [instruction, setInstruction] = useState("");
+  const [agentTrace, setAgentTrace] = useState<AgentTrace | null>(null);
   const [formError, setFormError] = useState("");
   const [resultError, setResultError] = useState("");
   const [resultTab, setResultTab] = useState<ResultTab>("toml");
@@ -121,7 +124,10 @@ export function Workspace() {
   const hasEditedChanges = Boolean(originalTomlText) && editedTomlText !== originalTomlText;
   const hasResult = useMemo(() => editedTomlText.trim().length > 0, [editedTomlText]);
 
-  async function startGeneration(values: WorkspaceFormValues) {
+  async function startGeneration(
+    values: WorkspaceFormValues,
+    options?: { project?: ScreenplayDocument; instruction?: string; continue?: boolean },
+  ) {
     setFormError("");
     setResultError("");
 
@@ -133,22 +139,33 @@ export function Workspace() {
     setIsGenerating(true);
     setResultNotice({
       tone: "info",
-      title: "正在生成",
-      description: "正在调用模型生成剧本初稿，请稍候。",
+      title: options?.continue ? "Agent 正在继续修改" : "Agent 正在工作",
+      description: "Agent 会反复读取原文、调用工具修改工程并校验对齐，请稍候。",
     });
 
     try {
-      const response = await generateScreenplay(mapDraftToGenerateRequest(values));
+      const payload = mapDraftToGenerateRequest(values);
+      if (options?.project) {
+        payload.project = options.project;
+      }
+      if (options?.instruction?.trim()) {
+        payload.instruction = options.instruction.trim();
+      }
+      const response = await generateScreenplay(payload);
       const tomlText = screenplayToToml(response.screenplay);
       setScreenplay(response.screenplay);
       setOriginalTomlText(tomlText);
       setEditedTomlText(tomlText);
       setTomlError("");
+      setAgentTrace(response.agent);
       setResultTab("summary");
+      if (options?.continue) {
+        setInstruction("");
+      }
       setResultNotice({
         tone: "success",
-        title: "已生成剧本初稿",
-        description: "结果已自动暂存到此浏览器；可以切到 TOML 编辑继续修改，或直接导出。",
+        title: options?.continue ? "Agent 已继续修改完成" : "已生成剧本初稿",
+        description: `Agent 运行 ${response.agent.turns} 轮，执行 ${response.agent.toolCalls} 次工具调用。结果已自动暂存到此浏览器。`,
       });
     } catch (error) {
       const message = getErrorMessage(error);
@@ -169,6 +186,17 @@ export function Workspace() {
 
   function handleRegenerate() {
     void startGeneration(form.getValues());
+  }
+
+  function handleContinue() {
+    if (!screenplay) {
+      return;
+    }
+    void startGeneration(form.getValues(), {
+      project: screenplay,
+      instruction,
+      continue: true,
+    });
   }
 
   function handleLoadSample(presetId: WorkspaceSamplePresetId) {
@@ -335,10 +363,31 @@ export function Workspace() {
           {screenplay && !isGenerating ? (
             <div className="status-notice status-notice--info">
               <strong>本次生成已完成</strong>
-              <p>内容会自动保存在此浏览器；对结果不满意可以调整左侧素材后重新生成。</p>
-              <button className="secondary-button" onClick={handleRegenerate} type="button">
-                重新生成
-              </button>
+              <p>
+                {agentTrace
+                  ? `Agent 运行 ${agentTrace.turns} 轮，执行 ${agentTrace.toolCalls} 次工具调用。${agentTrace.summary ? `说明：${agentTrace.summary}` : ""}`
+                  : "内容已从浏览器暂存恢复；可以继续让 Agent 修改，或调整左侧素材重新生成。"}
+              </p>
+              <div className="agent-iterate">
+                <label className="field">
+                  <span>让 Agent 继续修改</span>
+                  <input
+                    className="text-input"
+                    onChange={(event) => setInstruction(event.target.value)}
+                    placeholder="例如：把第三场拆成两场，并统一人物称呼"
+                    type="text"
+                    value={instruction}
+                  />
+                </label>
+                <div className="action-row">
+                  <button className="secondary-button" onClick={handleContinue} type="button">
+                    继续迭代
+                  </button>
+                  <button className="secondary-button" onClick={handleRegenerate} type="button">
+                    重新生成
+                  </button>
+                </div>
+              </div>
             </div>
           ) : null}
           <ExportActions

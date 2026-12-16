@@ -7,7 +7,7 @@
 - 方便作者手工编辑
 - 体现“章节 -> 场景 -> 剧本片段”的结构
 
-模型返回 JSON（`characters`、`locations`、`scenes`），服务端补齐 `version`、`source`、`adaptation`。
+Agent 通过工具反复读取原文、查询和修改 `characters`、`locations`、`scenes`，最后校验自洽并由服务端补齐 `version`、`source`、`adaptation`。
 JSON 作为中间态；人类编辑和导出使用 TOML。
 
 ## 顶层结构

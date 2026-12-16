@@ -17,8 +17,17 @@ export interface GenerateRequest {
     audience: string;
     notes: string[];
   };
+  project?: ScreenplayDocument;
+  instruction?: string;
+}
+
+export interface AgentTrace {
+  turns: number;
+  toolCalls: number;
+  summary: string;
 }
 
 export interface GenerateResponse {
   screenplay: ScreenplayDocument;
+  agent: AgentTrace;
 }

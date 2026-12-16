@@ -18,6 +18,9 @@ function readRequest(body: unknown): GenerateRequest {
   if (req.source.chapters.some((chapter) => !chapter.title?.trim() || !chapter.content?.trim())) {
     throw new Error("章节标题和正文不能为空");
   }
+  if (req.project && (!Array.isArray(req.project.characters) || !Array.isArray(req.project.locations) || !Array.isArray(req.project.scenes))) {
+    throw new Error("project 格式无效");
+  }
   return req;
 }
 
