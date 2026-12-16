@@ -12,7 +12,3 @@ export function tomlToScreenplay(tomlText: string) {
   }
   return parsed as ScreenplayDocument;
 }
-
-export function screenplayToJson(screenplay: ScreenplayDocument) {
-  return JSON.stringify(screenplay, null, 2);
-}

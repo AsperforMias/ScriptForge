@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { FormProvider, useForm, useWatch } from "react-hook-form";
 import { ChapterList } from "./input/chapter-list";
 import { SourceForm } from "./input/source-form";
@@ -19,11 +19,43 @@ import {
 } from "../features/workspace/form";
 import { downloadTextFile } from "../lib/download";
 import { getErrorMessage } from "../lib/format";
-import { screenplayToJson, screenplayToToml, tomlToScreenplay } from "../lib/formats";
+import { screenplayToToml, tomlToScreenplay } from "../lib/formats";
 import { generateScreenplay } from "../lib/http";
 import type { ScreenplayDocument } from "../types/screenplay";
 
 type ResultNoticeTone = "info" | "success" | "error";
+type ResultTab = "toml" | "summary";
+
+const WORKSPACE_STORAGE_KEY = "scriptforge:workspace:v1";
+
+interface StoredWorkspace {
+  formValues: WorkspaceFormValues;
+  originalTomlText: string;
+  tomlText: string;
+}
+
+function loadStoredWorkspace(): StoredWorkspace | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  const raw = window.localStorage.getItem(WORKSPACE_STORAGE_KEY);
+  if (!raw) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<StoredWorkspace> | null;
+    if (!parsed || typeof parsed !== "object" || !parsed.formValues || !Array.isArray(parsed.formValues.chapters)) {
+      return null;
+    }
+    return {
+      formValues: parsed.formValues,
+      originalTomlText: typeof parsed.originalTomlText === "string" ? parsed.originalTomlText : "",
+      tomlText: typeof parsed.tomlText === "string" ? parsed.tomlText : "",
+    };
+  } catch {
+    return null;
+  }
+}
 
 function hasAtLeastThreeCompleteChapters(values: WorkspaceFormValues) {
   const completeChapters = values.chapters.filter(
@@ -39,6 +71,7 @@ export function Workspace() {
   const activeSamplePresetId = findMatchingWorkspaceSamplePresetId(
     watchedValues as WorkspaceFormValues,
   );
+  const [hydrated, setHydrated] = useState(false);
   const [screenplay, setScreenplay] = useState<ScreenplayDocument | null>(null);
   const [originalTomlText, setOriginalTomlText] = useState("");
   const [editedTomlText, setEditedTomlText] = useState("");
@@ -46,11 +79,44 @@ export function Workspace() {
   const [isGenerating, setIsGenerating] = useState(false);
   const [formError, setFormError] = useState("");
   const [resultError, setResultError] = useState("");
+  const [resultTab, setResultTab] = useState<ResultTab>("toml");
   const [resultNotice, setResultNotice] = useState<{
     tone: ResultNoticeTone;
     title: string;
     description: string;
   } | null>(null);
+
+  useEffect(() => {
+    const stored = loadStoredWorkspace();
+    if (stored) {
+      form.reset(cloneWorkspaceFormValues(stored.formValues));
+      setOriginalTomlText(stored.originalTomlText);
+      setEditedTomlText(stored.tomlText);
+      if (stored.tomlText.trim()) {
+        try {
+          setScreenplay(tomlToScreenplay(stored.tomlText));
+        } catch (error) {
+          setTomlError(getErrorMessage(error));
+        }
+      }
+    }
+    setHydrated(true);
+  }, [form]);
+
+  useEffect(() => {
+    if (!hydrated) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const payload: StoredWorkspace = {
+        formValues: watchedValues as WorkspaceFormValues,
+        originalTomlText,
+        tomlText: editedTomlText,
+      };
+      window.localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(payload));
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [hydrated, watchedValues, originalTomlText, editedTomlText]);
 
   const hasEditedChanges = Boolean(originalTomlText) && editedTomlText !== originalTomlText;
   const hasResult = useMemo(() => editedTomlText.trim().length > 0, [editedTomlText]);
@@ -78,10 +144,11 @@ export function Workspace() {
       setOriginalTomlText(tomlText);
       setEditedTomlText(tomlText);
       setTomlError("");
+      setResultTab("summary");
       setResultNotice({
         tone: "success",
         title: "已生成剧本初稿",
-        description: "右侧 TOML 编辑区已同步到这次生成的初稿；请先复核角色名、场景目标与场景片段，再继续编辑或导出。",
+        description: "结果已自动暂存到此浏览器；可以切到 TOML 编辑继续修改，或直接导出。",
       });
     } catch (error) {
       const message = getErrorMessage(error);
@@ -167,20 +234,25 @@ export function Workspace() {
     });
   }
 
-  function handleExportJson() {
+  async function handleImportToml(file: File) {
     try {
-      const document = tomlToScreenplay(editedTomlText);
-      downloadTextFile("screenplay.json", screenplayToJson(document), "application/json");
+      const text = await file.text();
+      const parsed = tomlToScreenplay(text);
+      setEditedTomlText(text);
+      setScreenplay(parsed);
+      setTomlError("");
+      setResultError("");
+      setResultTab("toml");
       setResultNotice({
         tone: "success",
-        title: "已导出当前 JSON",
-        description: hasEditedChanges ? "本次导出基于你当前的 TOML 修改。" : "本次导出与生成初稿一致。",
+        title: "已导入 TOML",
+        description: `已载入 ${file.name}，内容也会自动暂存到此浏览器。`,
       });
     } catch (error) {
       setResultNotice({
         tone: "error",
-        title: "JSON 导出失败",
-        description: `当前 TOML 无法解析：${getErrorMessage(error)}`,
+        title: "导入失败",
+        description: `${file.name} 无法解析：${getErrorMessage(error)}`,
       });
     }
   }
@@ -214,13 +286,13 @@ export function Workspace() {
           <div>
             <h1>ScriptForge 剧本改编工作台</h1>
             <p>
-              把 3 章以上的小说文本整理成可继续打磨的剧本初稿。左侧输入原文与改编要求，右侧查看结果、用 TOML 继续编辑、摘要浏览并导出。
+              把 3 章以上的小说文本整理成可继续打磨的剧本初稿。左侧输入原文与改编要求，右侧查看结果、用 TOML 编辑、摘要浏览并导出。
             </p>
           </div>
           <div className="page-intro__aside">
             <span>支持多章节小说输入与改编要求整理</span>
-            <span>内置三组可覆盖示例，也可直接切到空白手工输入</span>
-            <span>JSON 中间态，TOML 编辑与导出</span>
+            <span>内置三组示例，也可直接切到空白手工输入</span>
+            <span>工作区和初稿自动暂存到此浏览器</span>
           </div>
         </div>
       </section>
@@ -263,7 +335,7 @@ export function Workspace() {
           {screenplay && !isGenerating ? (
             <div className="status-notice status-notice--info">
               <strong>本次生成已完成</strong>
-              <p>如果对结果不满意，可以调整左侧素材后重新生成。</p>
+              <p>内容会自动保存在此浏览器；对结果不满意可以调整左侧素材后重新生成。</p>
               <button className="secondary-button" onClick={handleRegenerate} type="button">
                 重新生成
               </button>
@@ -275,24 +347,47 @@ export function Workspace() {
             hasEditedChanges={hasEditedChanges}
             notice={resultNotice}
             onCopyCurrent={handleCopyCurrentToml}
-            onDownloadJson={handleExportJson}
             onDownloadToml={handleExportToml}
+            onImportToml={(file) => void handleImportToml(file)}
             onReset={handleResetToml}
           />
-          <TomlEditor
-            errorMessage={resultError}
-            hasEditedChanges={hasEditedChanges}
-            isLoading={isGenerating}
-            onChange={handleTomlChange}
-            originalTomlText={originalTomlText}
-            parseError={tomlError}
-            tomlText={editedTomlText}
-          />
-          <ScreenplaySummary
-            errorMessage={resultError}
-            isLoading={isGenerating}
-            screenplay={screenplay}
-          />
+          <div className="tab-row" role="tablist" aria-label="结果视图">
+            <button
+              aria-selected={resultTab === "toml"}
+              className={`tab-button${resultTab === "toml" ? " tab-button--active" : ""}`}
+              onClick={() => setResultTab("toml")}
+              role="tab"
+              type="button"
+            >
+              TOML 编辑
+            </button>
+            <button
+              aria-selected={resultTab === "summary"}
+              className={`tab-button${resultTab === "summary" ? " tab-button--active" : ""}`}
+              onClick={() => setResultTab("summary")}
+              role="tab"
+              type="button"
+            >
+              结构化摘要
+            </button>
+          </div>
+          {resultTab === "toml" ? (
+            <TomlEditor
+              errorMessage={resultError}
+              hasEditedChanges={hasEditedChanges}
+              isLoading={isGenerating}
+              onChange={handleTomlChange}
+              originalTomlText={originalTomlText}
+              parseError={tomlError}
+              tomlText={editedTomlText}
+            />
+          ) : (
+            <ScreenplaySummary
+              errorMessage={resultError}
+              isLoading={isGenerating}
+              screenplay={screenplay}
+            />
+          )}
         </div>
       </section>
     </main>

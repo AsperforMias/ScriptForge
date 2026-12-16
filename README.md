@@ -7,9 +7,10 @@ Turn a real 3-chapter novel into an editable screenplay draft through a single N
 - manual multi-chapter novel input (at least 3 chapters)
 - LLM generation through the Responses API
 - structured screenplay summary (characters, locations, scenes)
-- TOML editor for human edits, with TOML and JSON export
+- TOML editor for human edits, import, and export
+- automatic browser storage for the workspace and current draft
 
-The LLM returns JSON, which stays the intermediate representation. The server uses the Responses API with a JSON schema output format. Humans edit and export the screenplay as TOML, or export the JSON document directly. There are no retries, provider-output repair heuristics, or fallbacks.
+The LLM returns JSON, which stays the intermediate representation for the server and model only. All external file interaction (import and export) uses TOML. There are no retries, provider-output repair heuristics, or fallbacks.
 
 ## Local Run
 

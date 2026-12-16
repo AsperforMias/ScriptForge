@@ -494,6 +494,31 @@ button:disabled {
   margin-bottom: 0;
 }
 
+.hidden-file-input {
+  display: none;
+}
+
+.tab-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.tab-button {
+  padding: 8px 14px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: var(--bg-panel-warm);
+  color: var(--text-secondary);
+  font-weight: 600;
+  font-size: 0.86rem;
+}
+
+.tab-button--active {
+  background: var(--accent-primary);
+  color: #fffaf3;
+}
+
 /* Editor */
 
 .editor-metadata {

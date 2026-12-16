@@ -1,3 +1,5 @@
+import { useRef } from "react";
+
 interface ExportActionsProps {
   canExport: boolean;
   canReset: boolean;
@@ -8,8 +10,8 @@ interface ExportActionsProps {
     description: string;
   } | null;
   onCopyCurrent: () => void;
-  onDownloadJson: () => void;
   onDownloadToml: () => void;
+  onImportToml: (file: File) => void;
   onReset: () => void;
 }
 
@@ -19,10 +21,12 @@ export function ExportActions({
   hasEditedChanges,
   notice,
   onCopyCurrent,
-  onDownloadJson,
   onDownloadToml,
+  onImportToml,
   onReset,
 }: ExportActionsProps) {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
   return (
     <section className="result-toolbar" aria-label="Result actions" aria-labelledby="result-actions-heading">
       <div className="result-toolbar__job">
@@ -35,7 +39,7 @@ export function ExportActions({
           {hasEditedChanges ? "当前为本地编辑稿" : "当前为生成初稿"}
         </span>
         <p className="result-toolbar__caption">
-          作品内容以 JSON 为中间态，当前编辑区使用 TOML。
+          工作区和剧本初稿会自动保存在此浏览器；对外文件统一使用 TOML。
         </p>
       </div>
       <div className="result-toolbar__actions">
@@ -45,12 +49,29 @@ export function ExportActions({
         <button className="secondary-button" disabled={!canExport} onClick={onCopyCurrent} type="button">
           复制当前 TOML
         </button>
-        <button className="secondary-button" disabled={!canExport} onClick={onDownloadJson} type="button">
-          导出 JSON
+        <button
+          className="secondary-button"
+          onClick={() => fileInputRef.current?.click()}
+          type="button"
+        >
+          导入 TOML
         </button>
         <button className="primary-button" disabled={!canExport} onClick={onDownloadToml} type="button">
           导出 TOML
         </button>
+        <input
+          accept=".toml,text/plain"
+          className="hidden-file-input"
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            if (file) {
+              onImportToml(file);
+            }
+            event.target.value = "";
+          }}
+          ref={fileInputRef}
+          type="file"
+        />
       </div>
       {notice ? (
         <div className={`result-toolbar__notice status-notice status-notice--${notice.tone} status-notice--scroll`}>
