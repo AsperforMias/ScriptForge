@@ -1,8 +1,10 @@
-export type CharacterRole = "protagonist" | "supporting" | "antagonist" | "narrator" | "other";
-
 export type BeatType = "action" | "dialogue" | "transition" | "note";
 
 export type InteriorExterior = "INT" | "EXT" | "INT/EXT";
+
+export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+
+export type Properties = Record<string, JsonValue>;
 
 export interface SourceChapter {
   index: number;
@@ -10,24 +12,25 @@ export interface SourceChapter {
   summary?: string;
 }
 
-export interface ScreenplayCharacter {
+export interface ScreenplayEntity {
   id: string;
+  type: string;
   name: string;
-  aliases?: string[];
-  role: CharacterRole;
-  description?: string;
+  properties: Properties;
 }
 
-export interface ScreenplayLocation {
+export interface ScreenplayRelation {
   id: string;
-  name: string;
-  description?: string;
+  from: string;
+  type: string;
+  to: string;
+  properties?: Properties;
 }
 
 export interface ScreenplayBeat {
   type: BeatType;
   content: string;
-  character_id?: string;
+  entity_id?: string;
   emotion?: string;
 }
 
@@ -63,7 +66,7 @@ export interface ScreenplayDocument {
     audience?: string;
     notes?: string[];
   };
-  characters: ScreenplayCharacter[];
-  locations: ScreenplayLocation[];
+  entities: ScreenplayEntity[];
+  relations: ScreenplayRelation[];
   scenes: ScreenplayScene[];
 }

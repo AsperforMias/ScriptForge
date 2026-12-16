@@ -11,6 +11,7 @@ export interface GenerateRequest {
     title: string;
     author: string;
     chapters: SourceChapterInput[];
+    raw_text?: string;
   };
   adaptation: {
     style: string;

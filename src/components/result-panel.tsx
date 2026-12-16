@@ -194,8 +194,8 @@ export function ResultPanel({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <TabsList>
                   <TabsTrigger value="scenes">场景</TabsTrigger>
-                  <TabsTrigger value="characters">角色</TabsTrigger>
-                  <TabsTrigger value="locations">地点</TabsTrigger>
+                  <TabsTrigger value="entities">实体</TabsTrigger>
+                  <TabsTrigger value="relations">关系</TabsTrigger>
                   <TabsTrigger value="toml">文本</TabsTrigger>
                 </TabsList>
 
@@ -221,11 +221,11 @@ export function ResultPanel({
               <TabsContent className="pt-1" value="scenes">
                 <StructuredEditor onChange={onScreenplayChange} screenplay={screenplay} section="scenes" />
               </TabsContent>
-              <TabsContent className="pt-1" value="characters">
-                <StructuredEditor onChange={onScreenplayChange} screenplay={screenplay} section="characters" />
+              <TabsContent className="pt-1" value="entities">
+                <StructuredEditor onChange={onScreenplayChange} screenplay={screenplay} section="entities" />
               </TabsContent>
-              <TabsContent className="pt-1" value="locations">
-                <StructuredEditor onChange={onScreenplayChange} screenplay={screenplay} section="locations" />
+              <TabsContent className="pt-1" value="relations">
+                <StructuredEditor onChange={onScreenplayChange} screenplay={screenplay} section="relations" />
               </TabsContent>
               <TabsContent className="pt-1" value="toml">
                 <div className="space-y-2">

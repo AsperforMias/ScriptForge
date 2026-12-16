@@ -7,16 +7,19 @@ export { GenerationError };
 
 function buildDocument(
   req: GenerateRequest,
-  draft: Pick<ScreenplayDocument, "characters" | "locations" | "scenes">,
+  draft: Pick<ScreenplayDocument, "entities" | "relations" | "scenes"> & {
+    chapters: GenerateRequest["source"]["chapters"];
+  },
 ): ScreenplayDocument {
+  const chapters = draft.chapters.length > 0 ? draft.chapters : req.source.chapters;
   return {
     version: "1.0",
     source: {
       title: req.source.title,
       author: req.source.author || undefined,
       language: "zh-CN",
-      chapter_count: req.source.chapters.length,
-      chapters: req.source.chapters.map((chapter, index) => ({
+      chapter_count: chapters.length,
+      chapters: chapters.map((chapter, index) => ({
         index: index + 1,
         title: chapter.title,
       })),
@@ -26,8 +29,8 @@ function buildDocument(
       audience: req.adaptation.audience || undefined,
       notes: req.adaptation.notes,
     },
-    characters: draft.characters,
-    locations: draft.locations,
+    entities: draft.entities,
+    relations: draft.relations,
     scenes: draft.scenes,
   };
 }

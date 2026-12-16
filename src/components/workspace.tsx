@@ -6,6 +6,7 @@ import { Robot } from "@appica/icons-react";
 import {
   blankWorkspaceFormValues,
   cloneWorkspaceFormValues,
+  createEmptyChapterDraft,
   defaultWorkspaceFormValues,
   findMatchingWorkspaceSamplePresetId,
   type WorkspaceFormValues,
@@ -21,7 +22,7 @@ import type { ScreenplayDocument } from "../types/screenplay";
 import { NovelPanel } from "./novel-panel";
 import { ResultPanel, type Notice } from "./result-panel";
 
-const STORAGE_KEY = "scriptforge:workspace:v2";
+const STORAGE_KEY = "scriptforge:workspace:v3";
 
 interface StoredWorkspace {
   draft: WorkspaceFormValues;
@@ -51,6 +52,7 @@ function loadStoredWorkspace(): StoredWorkspace | null {
       style: typeof rawDraft.style === "string" ? rawDraft.style : base.style,
       audience: typeof rawDraft.audience === "string" ? rawDraft.audience : base.audience,
       notesText: typeof rawDraft.notesText === "string" ? rawDraft.notesText : base.notesText,
+      rawText: typeof rawDraft.rawText === "string" ? rawDraft.rawText : undefined,
       chapters: rawChapters.map((chapter) => ({
         title: typeof chapter?.title === "string" ? chapter.title : "",
         content: typeof chapter?.content === "string" ? chapter.content : "",
@@ -66,7 +68,10 @@ function loadStoredWorkspace(): StoredWorkspace | null {
   }
 }
 
-function hasAtLeastThreeCompleteChapters(draft: WorkspaceFormValues) {
+function hasSourceContent(draft: WorkspaceFormValues) {
+  if (draft.rawText?.trim()) {
+    return true;
+  }
   return (
     draft.chapters.filter((chapter) => chapter.title.trim().length > 0 && chapter.content.trim().length > 0)
       .length >= 3
@@ -124,22 +129,52 @@ export function Workspace() {
   function handleLoadPreset(presetId: WorkspaceSamplePresetId) {
     const preset = workspaceSamplePresets.find((item) => item.id === presetId);
     if (preset) {
-      setDraft(cloneWorkspaceFormValues(preset.values));
+      setDraft({ ...cloneWorkspaceFormValues(preset.values), rawText: undefined });
     }
     setFormError("");
   }
 
   function handleResetBlank() {
-    setDraft(cloneWorkspaceFormValues(blankWorkspaceFormValues));
+    setDraft({ ...cloneWorkspaceFormValues(blankWorkspaceFormValues), rawText: undefined });
     setFormError("");
+  }
+
+  async function handleImportTxt(file: File) {
+    try {
+      const text = await file.text();
+      if (!text.trim()) {
+        setFormError("TXT 文件内容为空。");
+        return;
+      }
+      setFormError("");
+      setDraft((current) => ({
+        ...current,
+        rawText: text,
+        title: current.title.trim() ? current.title : file.name.replace(/\.[^.]+$/, ""),
+      }));
+      setNotice({ tone: "info", title: "已导入 TXT" });
+    } catch (error) {
+      setNotice({ tone: "error", title: "导入失败", description: getErrorMessage(error) });
+    }
+  }
+
+  function handleClearRawText() {
+    setDraft((current) => ({
+      ...current,
+      rawText: undefined,
+      chapters:
+        current.chapters.length >= 3
+          ? current.chapters
+          : [createEmptyChapterDraft(1), createEmptyChapterDraft(2), createEmptyChapterDraft(3)],
+    }));
   }
 
   async function runAgent(
     kind: "generate" | "continue",
     options?: { project?: ScreenplayDocument; instruction?: string },
   ) {
-    if (!hasAtLeastThreeCompleteChapters(draft)) {
-      setFormError("至少需要填写完整的 3 个章节（标题和正文）后才能开始。");
+    if (!hasSourceContent(draft)) {
+      setFormError("至少需要填写完整的 3 个章节，或导入 TXT 原文。");
       return;
     }
     setFormError("");
@@ -289,8 +324,10 @@ export function Workspace() {
           draft={draft}
           error={formError}
           isRunning={isRunning}
+          onClearRawText={handleClearRawText}
           onDraftChange={setDraft}
           onGenerate={handleGenerate}
+          onImportTxt={(file) => void handleImportTxt(file)}
           onLoadPreset={handleLoadPreset}
           onResetBlank={handleResetBlank}
         />

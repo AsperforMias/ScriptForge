@@ -14,30 +14,23 @@ import { Textarea } from "@appica/ui-react/textarea";
 import { Plus, Trash } from "@appica/icons-react";
 import type {
   BeatType,
-  CharacterRole,
   InteriorExterior,
+  JsonValue,
+  Properties,
   ScreenplayBeat,
-  ScreenplayCharacter,
   ScreenplayDocument,
-  ScreenplayLocation,
+  ScreenplayEntity,
+  ScreenplayRelation,
   ScreenplayScene,
 } from "../types/screenplay";
 
-export type EditorSection = "scenes" | "characters" | "locations";
+export type EditorSection = "scenes" | "entities" | "relations";
 
 interface StructuredEditorProps {
   section: EditorSection;
   screenplay: ScreenplayDocument;
   onChange: (next: ScreenplayDocument) => void;
 }
-
-const ROLE_OPTIONS: { value: CharacterRole; label: string }[] = [
-  { value: "protagonist", label: "主角" },
-  { value: "supporting", label: "配角" },
-  { value: "antagonist", label: "对立角色" },
-  { value: "narrator", label: "叙述视角" },
-  { value: "other", label: "其他人物" },
-];
 
 const BEAT_TYPES: BeatType[] = ["action", "dialogue", "transition", "note"];
 const INT_EXT_OPTIONS: InteriorExterior[] = ["INT", "EXT", "INT/EXT"];
@@ -65,18 +58,105 @@ function parseChapterList(raw: string): number[] {
   return result;
 }
 
-function parseAliases(raw: string): string[] {
-  return raw
-    .split(/[,，\n]/)
-    .map((item) => item.trim())
-    .filter(Boolean);
+function propertyText(value: JsonValue): string {
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+function nextPropertyKey(properties: Properties): string {
+  for (let index = 1; ; index++) {
+    const key = `property_${index}`;
+    if (!(key in properties)) {
+      return key;
+    }
+  }
+}
+
+function PropertiesEditor({
+  properties,
+  onChange,
+}: {
+  properties: Properties;
+  onChange: (next: Properties) => void;
+}) {
+  const entries = Object.entries(properties);
+
+  function replaceEntries(nextEntries: [string, JsonValue][]) {
+    const next: Properties = {};
+    for (const [key, value] of nextEntries) {
+      if (key.trim()) {
+        next[key] = value;
+      }
+    }
+    onChange(next);
+  }
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium text-foreground-muted">属性</span>
+        <Button
+          onClick={() => onChange({ ...properties, [nextPropertyKey(properties)]: "" })}
+          size="sm"
+          type="button"
+          variant="ghost"
+        >
+          <Plus data-icon="start" />
+          属性
+        </Button>
+      </div>
+      {entries.length > 0 ? (
+        <div className="space-y-2">
+          {entries.map(([key, value], index) => (
+            <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_auto] items-center gap-2" key={`${key}-${index}`}>
+              <Input
+                aria-label="属性名"
+                inputSize="sm"
+                onChange={(event) => {
+                  const next = entries.map(([entryKey, entryValue], i) =>
+                    i === index ? ([event.target.value, entryValue] as [string, JsonValue]) : ([entryKey, entryValue] as [string, JsonValue]),
+                  );
+                  replaceEntries(next);
+                }}
+                placeholder="属性名"
+                value={key}
+              />
+              <Input
+                aria-label="属性值"
+                inputSize="sm"
+                onChange={(event) => {
+                  const next = entries.map(([entryKey, entryValue], i) =>
+                    i === index ? ([entryKey, event.target.value] as [string, JsonValue]) : ([entryKey, entryValue] as [string, JsonValue]),
+                  );
+                  replaceEntries(next);
+                }}
+                placeholder="属性值"
+                value={propertyText(value)}
+              />
+              <Button
+                aria-label={`删除属性 ${key}`}
+                className="text-error-emphasis hover:bg-error-soft"
+                onClick={() => replaceEntries(entries.filter((_, i) => i !== index))}
+                size="icon-sm"
+                type="button"
+                variant="ghost"
+              >
+                <Trash />
+              </Button>
+            </div>
+          ))}
+        </div>
+      ) : (
+        <p className="text-xs text-foreground-muted">没有属性。</p>
+      )}
+    </div>
+  );
 }
 
 function SceneEditor({ screenplay, onChange }: Omit<StructuredEditorProps, "section">) {
   const [selectedSceneId, setSelectedSceneId] = useState(screenplay.scenes[0]?.id ?? "");
   const currentScene =
     screenplay.scenes.find((scene) => scene.id === selectedSceneId) ?? screenplay.scenes[0] ?? null;
-  const locationNames = new Map(screenplay.locations.map((location) => [location.id, location.name]));
+  const entityNames = new Map(screenplay.entities.map((entity) => [entity.id, entity.name]));
 
   function updateScene(sceneId: string, patch: Partial<ScreenplayScene>) {
     onChange({
@@ -88,13 +168,14 @@ function SceneEditor({ screenplay, onChange }: Omit<StructuredEditorProps, "sect
   function addScene() {
     const ids = screenplay.scenes.map((scene) => scene.id);
     const id = nextId("scene", ids, 3);
+    const defaultLocation = screenplay.entities.find((entity) => entity.type === "location") ?? screenplay.entities[0];
     const scene: ScreenplayScene = {
       id,
       title: "新场景",
       source_chapters: [1],
       slugline: {
         interior_exterior: "INT",
-        location_id: screenplay.locations[0]?.id ?? "",
+        location_id: defaultLocation?.id ?? "",
         time: "DAY",
       },
       summary: "",
@@ -132,9 +213,7 @@ function SceneEditor({ screenplay, onChange }: Omit<StructuredEditorProps, "sect
             {screenplay.scenes.map((scene, index) => (
               <button
                 className={`flex w-full items-start gap-2 rounded-lg px-2.5 py-2 text-left transition-colors ${
-                  currentScene?.id === scene.id
-                    ? "bg-background shadow-sm"
-                    : "hover:bg-background-soft"
+                  currentScene?.id === scene.id ? "bg-background shadow-sm"                     : "hover:bg-background-strong"
                 }`}
                 key={scene.id}
                 onClick={() => setSelectedSceneId(scene.id)}
@@ -146,8 +225,8 @@ function SceneEditor({ screenplay, onChange }: Omit<StructuredEditorProps, "sect
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-medium">{scene.title || "未命名场景"}</span>
                   <span className="mt-0.5 block truncate text-xs text-foreground-muted">
-                    {scene.slugline?.interior_exterior || "—"} ·{" "}
-                    {locationNames.get(scene.slugline?.location_id ?? "") || "未选地点"} ·{" "}
+                    {scene.slugline?.interior_exterior || "—"},{" "}
+                    {entityNames.get(scene.slugline?.location_id ?? "") || "未选地点"},{" "}
                     {scene.slugline?.time || "—"}
                   </span>
                 </span>
@@ -212,7 +291,7 @@ function SceneEditor({ screenplay, onChange }: Omit<StructuredEditorProps, "sect
             </Field>
 
             <Field>
-              <FieldLabel>地点</FieldLabel>
+              <FieldLabel>地点实体</FieldLabel>
               <Select
                 size="sm"
                 value={currentScene.slugline.location_id || null}
@@ -226,9 +305,9 @@ function SceneEditor({ screenplay, onChange }: Omit<StructuredEditorProps, "sect
                   <SelectValue placeholder="未选择" />
                 </SelectTrigger>
                 <SelectContent>
-                  {screenplay.locations.map((location) => (
-                    <SelectItem key={location.id} value={location.id}>
-                      {location.name}
+                  {screenplay.entities.map((entity) => (
+                    <SelectItem key={entity.id} value={entity.id}>
+                      {entity.name} ({entity.type})
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -289,7 +368,7 @@ function SceneEditor({ screenplay, onChange }: Omit<StructuredEditorProps, "sect
 
           <div className="space-y-2">
             {currentScene.beats.map((beat, beatIndex) => (
-              <div className="space-y-3 rounded-lg border border-border p-3" key={beatIndex}>
+              <div className="space-y-3 rounded-xl border border-border p-3" key={beatIndex}>
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-xs text-foreground-muted">
                     BEAT {String(beatIndex + 1).padStart(2, "0")}
@@ -321,7 +400,7 @@ function SceneEditor({ screenplay, onChange }: Omit<StructuredEditorProps, "sect
                         const type = value as BeatType;
                         updateBeat(currentScene, beatIndex, {
                           type,
-                          character_id: type === "dialogue" ? beat.character_id ?? "" : undefined,
+                          entity_id: type === "dialogue" ? beat.entity_id ?? "" : undefined,
                         });
                       }}
                     >
@@ -340,13 +419,13 @@ function SceneEditor({ screenplay, onChange }: Omit<StructuredEditorProps, "sect
 
                   {beat.type === "dialogue" ? (
                     <Field>
-                      <FieldLabel>角色</FieldLabel>
+                      <FieldLabel>说话实体</FieldLabel>
                       <Select
                         size="sm"
-                        value={beat.character_id || null}
+                        value={beat.entity_id || null}
                         onValueChange={(value) =>
                           updateBeat(currentScene, beatIndex, {
-                            character_id: typeof value === "string" ? value : "",
+                            entity_id: typeof value === "string" ? value : "",
                           })
                         }
                       >
@@ -354,9 +433,9 @@ function SceneEditor({ screenplay, onChange }: Omit<StructuredEditorProps, "sect
                           <SelectValue placeholder="未选择" />
                         </SelectTrigger>
                         <SelectContent>
-                          {screenplay.characters.map((character) => (
-                            <SelectItem key={character.id} value={character.id}>
-                              {character.name}
+                          {screenplay.entities.map((entity) => (
+                            <SelectItem key={entity.id} value={entity.id}>
+                              {entity.name} ({entity.type})
                             </SelectItem>
                           ))}
                         </SelectContent>
@@ -391,7 +470,7 @@ function SceneEditor({ screenplay, onChange }: Omit<StructuredEditorProps, "sect
               </div>
             ))}
             {currentScene.beats.length === 0 ? (
-              <p className="rounded-lg border border-dashed border-border p-4 text-center text-xs text-foreground-muted">
+              <p className="rounded-xl border border-dashed border-border p-4 text-center text-xs text-foreground-muted">
                 还没有 beats。
               </p>
             ) : null}
@@ -448,52 +527,54 @@ function SceneEditor({ screenplay, onChange }: Omit<StructuredEditorProps, "sect
           </div>
         </div>
       ) : (
-        <div className="flex items-center justify-center rounded-lg border border-dashed border-border p-8 text-center text-sm text-foreground-muted">
-          还没有场景，点击左侧「新建场景」或让 Agent 继续生成。
+        <div className="flex items-center justify-center rounded-xl border border-dashed border-border p-8 text-center text-sm text-foreground-muted">
+          还没有场景。
         </div>
       )}
     </div>
   );
 }
 
-function CharactersEditor({ screenplay, onChange }: Omit<StructuredEditorProps, "section">) {
-  function updateCharacter(characterId: string, patch: Partial<ScreenplayCharacter>) {
+function EntitiesEditor({ screenplay, onChange }: Omit<StructuredEditorProps, "section">) {
+  function updateEntity(entityId: string, patch: Partial<ScreenplayEntity>) {
     onChange({
       ...screenplay,
-      characters: screenplay.characters.map((character) =>
-        character.id === characterId ? { ...character, ...patch } : character,
+      entities: screenplay.entities.map((entity) =>
+        entity.id === entityId ? { ...entity, ...patch } : entity,
       ),
     });
   }
 
-  function addCharacter() {
-    const ids = screenplay.characters.map((character) => character.id);
-    const character: ScreenplayCharacter = {
-      id: nextId("char", ids),
-      name: "新角色",
-      aliases: [],
-      role: "supporting",
-      description: "",
+  function addEntity() {
+    const ids = screenplay.entities.map((entity) => entity.id);
+    const entity: ScreenplayEntity = {
+      id: nextId("ent", ids),
+      type: "character",
+      name: "新实体",
+      properties: {},
     };
-    onChange({ ...screenplay, characters: [...screenplay.characters, character] });
+    onChange({ ...screenplay, entities: [...screenplay.entities, entity] });
   }
 
   return (
     <div className="space-y-3">
       <div className="grid gap-3 lg:grid-cols-2">
-        {screenplay.characters.map((character) => (
-          <div className="space-y-3 rounded-lg border border-border p-4" key={character.id}>
+        {screenplay.entities.map((entity) => (
+          <div className="space-y-3 rounded-xl border border-border p-4" key={entity.id}>
             <div className="flex items-center justify-between gap-2">
               <code className="rounded bg-background-muted px-1.5 py-0.5 font-mono text-xs text-foreground-muted">
-                {character.id}
+                {entity.id}
               </code>
               <Button
-                aria-label={`删除角色 ${character.name}`}
+                aria-label={`删除实体 ${entity.name}`}
                 className="text-error-emphasis hover:bg-error-soft"
                 onClick={() =>
                   onChange({
                     ...screenplay,
-                    characters: screenplay.characters.filter((item) => item.id !== character.id),
+                    entities: screenplay.entities.filter((item) => item.id !== entity.id),
+                    relations: screenplay.relations.filter(
+                      (relation) => relation.from !== entity.id && relation.to !== entity.id,
+                    ),
                   })
                 }
                 size="icon-sm"
@@ -509,104 +590,82 @@ function CharactersEditor({ screenplay, onChange }: Omit<StructuredEditorProps, 
                 <FieldLabel>名称</FieldLabel>
                 <Input
                   inputSize="sm"
-                  onChange={(event) => updateCharacter(character.id, { name: event.target.value })}
-                  value={character.name}
+                  onChange={(event) => updateEntity(entity.id, { name: event.target.value })}
+                  value={entity.name}
                 />
               </Field>
               <Field>
-                <FieldLabel>定位</FieldLabel>
-                <Select
-                  size="sm"
-                  value={character.role}
-                  onValueChange={(value) => {
-                    if (typeof value === "string") {
-                      updateCharacter(character.id, { role: value as CharacterRole });
-                    }
-                  }}
-                >
-                  <SelectTrigger className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {ROLE_OPTIONS.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
+                <FieldLabel>类型</FieldLabel>
+                <Input
+                  inputSize="sm"
+                  onChange={(event) => updateEntity(entity.id, { type: event.target.value })}
+                  placeholder="character / location / organization / prop"
+                  value={entity.type}
+                />
               </Field>
             </div>
 
-            <Field>
-              <FieldLabel>别名</FieldLabel>
-              <Input
-                inputSize="sm"
-                onChange={(event) =>
-                  updateCharacter(character.id, { aliases: parseAliases(event.target.value) })
-                }
-                placeholder="逗号分隔"
-                value={(character.aliases ?? []).join(", ")}
-              />
-            </Field>
-
-            <Field>
-              <FieldLabel>描述</FieldLabel>
-              <Textarea
-                inputSize="sm"
-                onChange={(event) => updateCharacter(character.id, { description: event.target.value })}
-                rows={2}
-                value={character.description ?? ""}
-              />
-            </Field>
+            <PropertiesEditor
+              onChange={(properties) => updateEntity(entity.id, { properties })}
+              properties={entity.properties ?? {}}
+            />
           </div>
         ))}
       </div>
-      {screenplay.characters.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-border p-4 text-center text-xs text-foreground-muted">
-          还没有角色。
+      {screenplay.entities.length === 0 ? (
+        <p className="rounded-xl border border-dashed border-border p-4 text-center text-xs text-foreground-muted">
+          还没有实体。
         </p>
       ) : null}
-      <Button onClick={addCharacter} size="sm" type="button" variant="outline">
+      <Button onClick={addEntity} size="sm" type="button" variant="outline">
         <Plus data-icon="start" />
-        添加角色
+        添加实体
       </Button>
     </div>
   );
 }
 
-function LocationsEditor({ screenplay, onChange }: Omit<StructuredEditorProps, "section">) {
-  function updateLocation(locationId: string, patch: Partial<ScreenplayLocation>) {
+function RelationsEditor({ screenplay, onChange }: Omit<StructuredEditorProps, "section">) {
+  function updateRelation(relationId: string, patch: Partial<ScreenplayRelation>) {
     onChange({
       ...screenplay,
-      locations: screenplay.locations.map((location) =>
-        location.id === locationId ? { ...location, ...patch } : location,
+      relations: screenplay.relations.map((relation) =>
+        relation.id === relationId ? { ...relation, ...patch } : relation,
       ),
     });
   }
 
-  function addLocation() {
-    const ids = screenplay.locations.map((location) => location.id);
-    const location: ScreenplayLocation = { id: nextId("loc", ids), name: "新地点", description: "" };
-    onChange({ ...screenplay, locations: [...screenplay.locations, location] });
+  function addRelation() {
+    if (screenplay.entities.length < 2) {
+      return;
+    }
+    const ids = screenplay.relations.map((relation) => relation.id);
+    const relation: ScreenplayRelation = {
+      id: nextId("rel", ids),
+      from: screenplay.entities[0].id,
+      type: "related_to",
+      to: screenplay.entities[1].id,
+      properties: {},
+    };
+    onChange({ ...screenplay, relations: [...screenplay.relations, relation] });
   }
 
   return (
     <div className="space-y-3">
-      <div className="grid gap-3 lg:grid-cols-2">
-        {screenplay.locations.map((location) => (
-          <div className="space-y-3 rounded-lg border border-border p-4" key={location.id}>
+      <div className="space-y-3">
+        {screenplay.relations.map((relation) => (
+          <div className="space-y-3 rounded-xl border border-border p-4" key={relation.id}>
             <div className="flex items-center justify-between gap-2">
               <code className="rounded bg-background-muted px-1.5 py-0.5 font-mono text-xs text-foreground-muted">
-                {location.id}
+                {relation.id}
               </code>
               <Button
-                aria-label={`删除地点 ${location.name}`}
+                aria-label={`删除关系 ${relation.id}`}
                 className="text-error-emphasis hover:bg-error-soft"
                 onClick={() =>
                   onChange({
                     ...screenplay,
-                    locations: screenplay.locations.filter((item) => item.id !== location.id),
+                    relations: screenplay.relations.filter((item) => item.id !== relation.id),
                   })
                 }
                 size="icon-sm"
@@ -617,46 +676,96 @@ function LocationsEditor({ screenplay, onChange }: Omit<StructuredEditorProps, "
               </Button>
             </div>
 
-            <Field>
-              <FieldLabel>名称</FieldLabel>
-              <Input
-                inputSize="sm"
-                onChange={(event) => updateLocation(location.id, { name: event.target.value })}
-                value={location.name}
-              />
-            </Field>
+            <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)]">
+              <Field>
+                <FieldLabel>从</FieldLabel>
+                <Select
+                  size="sm"
+                  value={relation.from || null}
+                  onValueChange={(value) => {
+                    if (typeof value === "string") updateRelation(relation.id, { from: value });
+                  }}
+                >
+                  <SelectTrigger className="w-full">
+                    <SelectValue placeholder="选择实体" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {screenplay.entities.map((entity) => (
+                      <SelectItem key={entity.id} value={entity.id}>
+                        {entity.name} ({entity.type})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
 
-            <Field>
-              <FieldLabel>描述</FieldLabel>
-              <Textarea
-                inputSize="sm"
-                onChange={(event) => updateLocation(location.id, { description: event.target.value })}
-                rows={2}
-                value={location.description ?? ""}
-              />
-            </Field>
+              <Field>
+                <FieldLabel>关系</FieldLabel>
+                <Input
+                  inputSize="sm"
+                  onChange={(event) => updateRelation(relation.id, { type: event.target.value })}
+                  placeholder="belongs_to / knows / located_at"
+                  value={relation.type}
+                />
+              </Field>
+
+              <Field>
+                <FieldLabel>到</FieldLabel>
+                <Select
+                  size="sm"
+                  value={relation.to || null}
+                  onValueChange={(value) => {
+                    if (typeof value === "string") updateRelation(relation.id, { to: value });
+                  }}
+                >
+                  <SelectTrigger className="w-full">
+                    <SelectValue placeholder="选择实体" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {screenplay.entities.map((entity) => (
+                      <SelectItem key={entity.id} value={entity.id}>
+                        {entity.name} ({entity.type})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+            </div>
+
+            <PropertiesEditor
+              onChange={(properties) => updateRelation(relation.id, { properties })}
+              properties={relation.properties ?? {}}
+            />
           </div>
         ))}
       </div>
-      {screenplay.locations.length === 0 ? (
-        <p className="rounded-lg border border-dashed border-border p-4 text-center text-xs text-foreground-muted">
-          还没有地点。
+
+      {screenplay.relations.length === 0 ? (
+        <p className="rounded-xl border border-dashed border-border p-4 text-center text-xs text-foreground-muted">
+          还没有关系。
         </p>
       ) : null}
-      <Button onClick={addLocation} size="sm" type="button" variant="outline">
+
+      <Button
+        disabled={screenplay.entities.length < 2}
+        onClick={addRelation}
+        size="sm"
+        type="button"
+        variant="outline"
+      >
         <Plus data-icon="start" />
-        添加地点
+        添加关系
       </Button>
     </div>
   );
 }
 
 export function StructuredEditor({ section, screenplay, onChange }: StructuredEditorProps) {
-  if (section === "characters") {
-    return <CharactersEditor onChange={onChange} screenplay={screenplay} />;
+  if (section === "entities") {
+    return <EntitiesEditor onChange={onChange} screenplay={screenplay} />;
   }
-  if (section === "locations") {
-    return <LocationsEditor onChange={onChange} screenplay={screenplay} />;
+  if (section === "relations") {
+    return <RelationsEditor onChange={onChange} screenplay={screenplay} />;
   }
   return <SceneEditor onChange={onChange} screenplay={screenplay} />;
 }

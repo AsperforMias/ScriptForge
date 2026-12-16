@@ -20,7 +20,8 @@ import { Input } from "@appica/ui-react/input";
 import { Separator } from "@appica/ui-react/separator";
 import { Spinner } from "@appica/ui-react/spinner";
 import { Textarea } from "@appica/ui-react/textarea";
-import { ArrowDown, ArrowRight, ArrowUp, ChevronRight, Plus, Trash } from "@appica/icons-react";
+import { useRef } from "react";
+import { ArrowDown, ArrowRight, ArrowUp, ChevronRight, Plus, Trash, Upload } from "@appica/icons-react";
 import {
   createEmptyChapterDraft,
   type WorkspaceFormValues,
@@ -36,6 +37,8 @@ interface NovelPanelProps {
   onDraftChange: (next: WorkspaceFormValues) => void;
   onLoadPreset: (presetId: WorkspaceSamplePresetId) => void;
   onResetBlank: () => void;
+  onImportTxt: (file: File) => void;
+  onClearRawText: () => void;
   onGenerate: () => void;
 }
 
@@ -47,8 +50,11 @@ export function NovelPanel({
   onDraftChange,
   onLoadPreset,
   onResetBlank,
+  onImportTxt,
+  onClearRawText,
   onGenerate,
 }: NovelPanelProps) {
+  const txtInputRef = useRef<HTMLInputElement>(null);
   function updateField<K extends keyof WorkspaceFormValues>(key: K, value: WorkspaceFormValues[K]) {
     onDraftChange({ ...draft, [key]: value });
   }
@@ -108,6 +114,21 @@ export function NovelPanel({
           <Button size="sm" variant="ghost" onClick={onResetBlank}>
             空白草稿
           </Button>
+          <Button size="sm" variant="outline" onClick={() => txtInputRef.current?.click()}>
+            <Upload data-icon="start" />
+            导入 TXT
+          </Button>
+          <input
+            accept=".txt,text/plain"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) onImportTxt(file);
+              event.target.value = "";
+            }}
+            ref={txtInputRef}
+            type="file"
+          />
         </div>
       </CardHeader>
 
@@ -164,6 +185,29 @@ export function NovelPanel({
 
         <Separator />
 
+        {draft.rawText?.trim() ? (
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="text-sm font-medium">原文全文</h3>
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-foreground-muted">
+                  {draft.rawText.length.toLocaleString()} 字符
+                </span>
+                <Button disabled={isRunning} onClick={onClearRawText} size="sm" type="button" variant="ghost">
+                  清除
+                </Button>
+              </div>
+            </div>
+            <Textarea
+              className="font-mono text-xs leading-6"
+              inputSize="sm"
+              onChange={(event) => updateField("rawText", event.target.value)}
+              rows={16}
+              value={draft.rawText}
+            />
+          </div>
+        ) : (
+        <>
         <h3 className="text-sm font-medium">章节内容</h3>
 
         <div className="space-y-2">
@@ -251,6 +295,8 @@ export function NovelPanel({
           <Plus data-icon="start" />
           添加章节
         </Button>
+        </>
+        )}
       </div>
 
       <CardFooter className="flex-col items-stretch gap-3 border-t border-border p-5">

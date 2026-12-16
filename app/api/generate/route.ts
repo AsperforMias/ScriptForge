@@ -9,16 +9,26 @@ function readRequest(body: unknown): GenerateRequest {
     throw new Error("请求体必须是 JSON 对象");
   }
   const req = body as GenerateRequest;
-  if (!req.source || !Array.isArray(req.source.chapters) || req.source.chapters.length < 3) {
-    throw new Error("至少需要 3 个章节");
-  }
-  if (!req.source.title?.trim() || !req.adaptation?.style?.trim()) {
+  if (!req.source || !req.source.title?.trim() || !req.adaptation?.style?.trim()) {
     throw new Error("作品标题和改编风格不能为空");
   }
-  if (req.source.chapters.some((chapter) => !chapter.title?.trim() || !chapter.content?.trim())) {
-    throw new Error("章节标题和正文不能为空");
+  const hasRawText = typeof req.source.raw_text === "string" && req.source.raw_text.trim().length > 0;
+  const chapters = Array.isArray(req.source.chapters) ? req.source.chapters : [];
+  req.source.chapters = chapters;
+  if (!hasRawText) {
+    if (chapters.length < 3) {
+      throw new Error("至少需要 3 个章节，或导入整本 TXT 原文");
+    }
+    if (chapters.some((chapter) => !chapter.title?.trim() || !chapter.content?.trim())) {
+      throw new Error("章节标题和正文不能为空");
+    }
   }
-  if (req.project && (!Array.isArray(req.project.characters) || !Array.isArray(req.project.locations) || !Array.isArray(req.project.scenes))) {
+  if (
+    req.project &&
+    (!Array.isArray(req.project.entities) ||
+      !Array.isArray(req.project.relations) ||
+      !Array.isArray(req.project.scenes))
+  ) {
     throw new Error("project 格式无效");
   }
   return req;

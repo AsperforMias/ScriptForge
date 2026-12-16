@@ -9,6 +9,7 @@ export interface WorkspaceFormValues {
   style: string;
   audience: string;
   notesText: string;
+  rawText?: string;
   chapters: WorkspaceChapterDraft[];
 }
 
