@@ -1,11 +1,11 @@
 import { guard, OutOfFuel } from "agent-loop-dsl/src/core/run";
 import type { Messages } from "agent-loop-dsl/src/core/types";
-import { toolCalls, user } from "agent-loop-dsl/src/lib/msg";
+import { textOf, toolCalls, user } from "agent-loop-dsl/src/lib/msg";
 import { start } from "agent-loop-dsl/src/session";
 import { truncate } from "agent-loop-dsl/src/steps/compaction/truncate";
 import type { AgentTrace } from "@/types/api";
 import { GenerationError } from "./errors";
-import { createResponsesWorld, type ResponsesWorldOptions } from "./responses-world";
+import { createResponsesWorld, parseToolCall, type ResponsesWorldOptions } from "./responses-world";
 
 interface SessionOptions extends ResponsesWorldOptions {
   signal?: AbortSignal;
@@ -51,14 +51,27 @@ export async function runSession(options: SessionOptions): Promise<AgentTrace> {
         history = smaller;
         continue;
       }
-      if (options.acceptAnswer && !toolCalls(reply).length) {
-        const answer = reply.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n").trim();
-        if (answer) return { ...trace, summary: answer };
+      const hasCalls = toolCalls(reply).length > 0;
+      if (!hasCalls) {
+        const answer = textOf(reply).trim();
+        if (options.acceptAnswer && answer) return { ...trace, summary: answer };
+        if (options.outputTool) {
+          const { id, name } = options.outputTool;
+          const call = parseToolCall(id, name, answer);
+          const { lookup } = call.arguments;
+          const request = typeof lookup === "string" ? { ...call, name: lookup } : call;
+          const result = await io.tool(request, { assistant: reply, messages: [...history, reply] }, signal);
+          if (complete()) break;
+          options.outputTool.id = crypto.randomUUID();
+          history.push(reply, user(`${textOf(result)}\n${nextStep()}`, history));
+          history = await session.remember(history, turn);
+          continue;
+        }
       }
       const results = await session.execute(reply, history, turn, { parallel: false });
       if (complete()) break;
       history.push(reply, ...results);
-      if (!toolCalls(reply).length) history.push(user(nextStep(), history));
+      if (!hasCalls) history.push(user(nextStep(), history));
       history = await session.remember(history, turn);
     }
     return trace;

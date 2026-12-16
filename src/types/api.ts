@@ -74,14 +74,38 @@ export interface TouchedTarget {
   id?: string;
 }
 
+export interface ScenePreview {
+  chapter?: number;
+  title?: string;
+  location?: string;
+  locationId?: string;
+  time?: string;
+  summary?: string;
+  objective?: string;
+}
+
+export interface BeatPreview {
+  type?: string;
+  speaker?: string;
+  speakerId?: string;
+  content?: string;
+}
+
+export type ComponentPatch =
+  | { component: "activity"; description: string }
+  | { component: "scene"; index: number; fields: ScenePreview }
+  | { component: "beat"; scene: number; index: number; fields: BeatPreview }
+  | { component: "edit"; field: "title" | "beat" | "property" | "selection" | "entity" | "relation" | "project" | "chapter" | "summary"; text: string; objectId?: string };
+
 export type AgentStreamEvent =
-  | { type: "activity"; text: string; kind: "desc" | "title" | "content" | "text" }
+  | { type: "patch"; id: string; patch: ComponentPatch }
+  | { type: "tool_discard"; id: string }
   | { type: "answer"; delta: string }
   | { type: "turn"; turn: number }
   | { type: "reading"; chapters: number[]; title: string }
   | { type: "draft"; changes: Pick<ScreenplayDocument, "entities" | "relations" | "scenes">; deferred: { index: number; reason?: string | null }[]; completed: number; total: number }
   | { type: "tool_start"; id: string; turn: number; name: string; label: string; detail?: string; desc?: string }
-  | { type: "tool_end"; id: string; turn: number; name: string; label: string; ok: boolean; detail?: string; desc?: string }
+  | { type: "tool_end"; id: string; turn: number; name: string; label: string; ok: boolean; detail?: string; desc?: string; excerpt?: string }
   | { type: "state"; screenplay: ScreenplayDocument; touched?: TouchedTarget }
   | { type: "done"; response: GenerateResponse }
   | { type: "error"; message: string };

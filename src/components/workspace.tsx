@@ -19,6 +19,7 @@ import type { AgentTarget } from "../types/api";
 import { DirectionContext, SelectionAction } from "./direct-edit";
 import { AgentPanel } from "./agent-panel";
 import { IntakeStage } from "./intake-stage";
+import { LiveStage } from "./live-stage";
 import { StudioHeader } from "./studio-header";
 import type { StudioTab } from "./result-panel";
 
@@ -43,7 +44,6 @@ export function Workspace() {
   const [prompt, setPrompt] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [quote, setQuote] = useState("");
-  const followDraft = useRef(false);
   const [pin, setPin] = useState<AgentTarget>();
   const [graph, setGraph] = useState<AgentTarget>();
   const [focusRequest, setFocusRequest] = useState(0);
@@ -54,8 +54,7 @@ export function Workspace() {
   const [dragging, setDragging] = useState(false);
   const lastSaved = useRef<Snapshot | null>(null);
   const files = useRef<HTMLInputElement>(null);
-  const { run, status, touched, reading, stream, answer, stop } = useAgent(setData, id => {
-    if (!followDraft.current) return;
+  const { run, status, touched, reading, stream, live, stop } = useAgent(setData, id => {
     setView("script");
     setData(prev => ({ ...prev, scene: id, reading: false }));
   });
@@ -114,7 +113,7 @@ export function Workspace() {
   }, [data, ready, running]);
 
   function navigate(next: StudioTab) {
-    followDraft.current = false;
+    live.follow(false);
     if (textError && next !== "text") { setError("请先修正剧本文本中的错误，或恢复初稿。"); return; }
     setError("");
     setQuote("");
@@ -134,10 +133,10 @@ export function Workspace() {
     setQuote("");
     setHistoryOpen(false);
     setView(next.reading || !next.document ? "source" : "script");
-    followDraft.current = false;
+    live.follow(false);
     setDialog(null);
     setConfirm(null);
-  }, []);
+  }, [live]);
 
   const loadFile = useCallback(async (file: File) => {
     try {
@@ -233,6 +232,7 @@ export function Workspace() {
     if (running) return;
     if (textError) { setError("请先修正剧本文本中的错误。"); return; }
     const payload = mapDraftToGenerateRequest(draft, book);
+    if (view === "source" && request.kind === "adapt") void import("./result-panel");
     const whole = request.kind === "adapt" && !request.chapter;
     const focus = request.kind === "adapt" ? request.chapter : view === "source" ? chapter : undefined;
     payload.context = {
@@ -240,7 +240,6 @@ export function Workspace() {
       target: request.kind === "adapt" ? undefined : target,
       conversation, revisions: data.revisions,
     };
-    followDraft.current = request.kind === "adapt" || target.kind === "source";
     setHistoryOpen(false);
     setError("");
     if (request.kind !== "adapt") setPrompt("");
@@ -307,12 +306,12 @@ export function Workspace() {
     if (script) downloadTextFile(`${script.source.title.replace(/[\\/:*?"<>|]+/g, "-") || "剧本"}.toml`, rawEdit ?? screenplayToToml(script));
   }
 
-  const panel = <AgentPanel conversation={conversation} revisions={data.revisions} doc={script} stream={stream} answer={answer}
+  const panel = <AgentPanel conversation={conversation} revisions={data.revisions} doc={script} stream={stream} live={live}
     scope={target.label} pinned={pin} unpin={() => setPin(undefined)} focusRequest={focusRequest}
     status={status} submit={submit} open={historyOpen} setOpen={setHistoryOpen} prompt={prompt} onPrompt={setPrompt}
     undoTurn={data.undo?.turn} undo={undo} stop={stop} inspect={inspect} />;
   const open = () => files.current?.click();
-  return <DirectionContext.Provider value={{ aim, target, running, reading }}>
+  return <DirectionContext.Provider value={{ aim, target, running, reading, live }}>
     <div className="studio-shell" data-busy={running || undefined} data-view={active ? view : "intake"}>
     <input hidden ref={files} type="file" accept=".txt,.md,.toml,text/plain" onChange={e => { if (e.target.files?.length) importFiles(e.target.files); e.target.value = ""; }} />
     <StudioHeader title={active ? title : ""} active={view} hasSource={hasSource} hasScript={Boolean(script)} hasOriginal={Boolean(original)}
@@ -329,7 +328,7 @@ export function Workspace() {
       onSettings={() => setDialog("settings")} onSource={() => setDialog("source")} />
     {error && <div className="flex items-center justify-center gap-3 bg-error-subtle px-4 py-2 text-sm text-error-emphasis" role="alert">{error}<Button aria-label="关闭提示" size="icon-sm" onClick={() => setError("")} variant="ghost"><X /></Button></div>}
     <div className="workbench">
-      <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <LiveStage live={live} chapters={book.chapters}>
         {!active ? <IntakeStage ready={ready} text={draft.rawText}
           onText={rawText => { setError(""); setData(prev => ({ ...prev, draft: { ...prev.draft, rawText } })); }}
           onRead={rawText => {
@@ -339,11 +338,11 @@ export function Workspace() {
             navigate("source");
           }} />
         : view === "source" && hasSource ? <BookReader book={book} title={title} author={draft.author || book.author} index={chapter} quote={quote}
-          reviews={reviews} covered={covered} onIndex={chapter => { followDraft.current = false; setPin(undefined); setData(prev => ({ ...prev, chapter })); }} />
+          reviews={reviews} covered={covered} onIndex={chapter => { live.follow(false); setPin(undefined); setData(prev => ({ ...prev, chapter })); }} />
         : script && <ResultPanel active={view} onTab={navigate} screenplay={script} selected={scene} chapter={chapter}
-          onGraph={next => { setPin(undefined); setGraph(next); }} onSelect={scene => { followDraft.current = false; setPin(undefined); setData(prev => ({ ...prev, scene })); }} onReadChapter={hasSource ? readChapter : undefined}
+          onGraph={next => { setPin(undefined); setGraph(next); }} onSelect={scene => { live.follow(false); setPin(undefined); setData(prev => ({ ...prev, scene })); }} onReadChapter={hasSource ? readChapter : undefined}
           text={view === "text" ? rawEdit ?? screenplayToToml(script) : ""} textError={textError} onText={updateText} writing={writing} touched={touched} onChange={changeScript} />}
-      </main>
+      </LiveStage>
       {active && <SelectionAction raw={draft.rawText} book={book} chapter={chapter} scope={context} />}
       {active && panel}
     </div>

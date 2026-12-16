@@ -58,7 +58,7 @@ export function StudioHeader({ title, active, hasSource, hasScript, hasOriginal,
       {saved === "failed" && <span role="alert" className="text-xs text-error">未保存</span>}
       {saved === "saved" && <span className="me-2 hidden text-xs text-foreground-muted xl:block">已保存</span>}
       {title && <Button aria-label="对话与改动" title="对话与改动" aria-expanded={historyOpen} onClick={onHistory} size="sm" variant={historyOpen ? "soft" : "ghost"}><Message /><span className="hidden lg:inline">历史</span></Button>}
-      <Button aria-label="打开文件" title="打开小说或剧本" disabled={running} onClick={onOpen} size="sm" variant="ghost"><FolderOpen /><span className="hidden sm:inline">打开</span></Button>
+      <Button className="open-file" aria-label="打开文件" title="打开小说或剧本" disabled={running} onClick={onOpen} size="sm" variant="ghost"><FolderOpen /><span className={title ? "hidden sm:inline" : ""}>{title ? "打开" : "打开文件"}</span></Button>
       {hasScript && <Button aria-label="导出" title="导出剧本" disabled={running} onClick={onExport} size="sm" variant="outline"><Download /><span className="hidden sm:inline">导出</span></Button>}
       <DropdownMenu>
         <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" aria-label="更多" title="更多" />}><Dots /></DropdownMenuTrigger>

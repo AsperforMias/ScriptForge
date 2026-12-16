@@ -10,6 +10,7 @@ import type {
 } from "agent-loop-dsl/src/core/types";
 import { GenerationError, InterruptedResponse } from "./errors";
 import type { AgentStreamEvent } from "../types/api";
+import { componentStream } from "./component-stream";
 
 export interface AgentToolHandler {
   info: ToolInfo;
@@ -21,6 +22,7 @@ export interface ResponsesWorldOptions {
   model: string;
   apiKey: string;
   handlers: AgentToolHandler[];
+  outputTool?: { name: string; id: string };
   onStream?: (event: AgentStreamEvent) => void;
   onToolStart?: (call: ToolCall) => void;
   onToolEnd?: (call: ToolCall, result: { text: string; isError: boolean }) => void;
@@ -103,6 +105,19 @@ function toResponsesInput(messages: Messages): unknown[] {
   return input;
 }
 
+export function parseToolCall(id: string, name: string, json: string): ToolCall {
+  let args: JsonObject = {};
+  let argumentsError: string | undefined;
+  try {
+    const parsed: unknown = JSON.parse(json);
+    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) args = parsed as JsonObject;
+    else argumentsError = "工具参数必须是 JSON 对象";
+  } catch (error) {
+    argumentsError = error instanceof Error ? error.message : "JSON 格式无效";
+  }
+  return { type: "toolCall", id, name, arguments: args, ...(argumentsError ? { argumentsError } : {}) };
+}
+
 function parseAssistantReply(
   body: unknown,
   model: string,
@@ -138,25 +153,7 @@ function parseAssistantReply(
       continue;
     }
     if (item.type === "function_call") {
-      let args: JsonObject = {};
-      let argumentsError: string | undefined;
-      try {
-        const parsed: unknown = JSON.parse(item.arguments ?? "{}");
-        if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-          args = parsed as JsonObject;
-        } else {
-          argumentsError = "tool arguments must be a JSON object";
-        }
-      } catch (error) {
-        argumentsError = error instanceof Error ? error.message : "invalid tool arguments";
-      }
-      calls.push({
-        type: "toolCall",
-        id: item.call_id ?? item.id ?? `call_${calls.length + 1}`,
-        name: item.name ?? "",
-        arguments: args,
-        ...(argumentsError ? { argumentsError } : {}),
-      });
+      calls.push(parseToolCall(item.call_id ?? item.id ?? `call_${calls.length + 1}`, item.name ?? "", item.arguments ?? "{}"));
     }
   }
 
@@ -191,8 +188,8 @@ function parseAssistantReply(
 }
 
 export function createResponsesWorld(options: ResponsesWorldOptions): World {
-  const { baseURL, model, apiKey, handlers, onToolStart, onToolEnd } = options;
-  const tools = handlers.map(({ info }) => {
+  const { baseURL, model, apiKey, handlers, onToolStart, onToolEnd, onStream, outputTool } = options;
+  const declarations = handlers.map(({ info }) => {
     const parameters = info.parameters as { properties?: Record<string, unknown>; required?: string[] };
     return {
       ...info,
@@ -206,6 +203,14 @@ export function createResponsesWorld(options: ResponsesWorldOptions): World {
       } as typeof info.parameters,
     };
   });
+  // Some providers buffer nested function arguments and insist on calling a
+  // function when tools are present. Writers stream JSON and may request a read
+  // instead of a write. Both go through the same agent tool dispatcher.
+  const output = outputTool && declarations.find(t => t.name === outputTool.name);
+  const tools = output ? [] : declarations;
+  const outputInstructions = output ? `\n${output.description} 直接输出符合以下 JSON Schema 的对象，不加外层包装或 Markdown。已有资料足够时立即提交，不调用工具核对。\n${JSON.stringify(output.parameters)}
+仅当缺少必要资料时，改为输出一个查询对象，lookup 填查询名，desc 和查询参数放在同一层，例如 {"lookup":"read_chapter","chapter_index":2,"desc":"查阅第二章的离别场景"}。得到结果后继续写作。可用查询和参数如下：
+${declarations.filter(t => t !== output).map(t => `${t.name} ${t.description} ${JSON.stringify(t.parameters)}`).join("\n")}` : "";
   const modelInfo: Model<Api> = {
     id: model,
     name: model,
@@ -227,7 +232,9 @@ export function createResponsesWorld(options: ResponsesWorldOptions): World {
       const body: Record<string, unknown> = {
         model,
         stream: true,
-        instructions: req.system,
+        instructions: req.system + outputInstructions,
+        ...(model.startsWith("minimax-code/") && { reasoning: { effort: "low" } }),
+        ...(output && { text: { format: { type: "json_object" } } }),
         input: toResponsesInput(req.messages),
       };
       if (req.tools && req.tools.length > 0) {
@@ -272,8 +279,8 @@ export function createResponsesWorld(options: ResponsesWorldOptions): World {
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
       let pending = "";
       const items: unknown[] = [];
-      // Only finished, public tool fields are previews. The actual edits still go through the tool handler.
-      const fragments = new Map<number, string>();
+      const calls = new Map<number, ReturnType<typeof componentStream>>();
+      const draft = outputTool && onStream && componentStream(outputTool.id, outputTool.name, onStream);
       try {
         while (true) {
           const { value, done } = await reader.read();
@@ -284,25 +291,27 @@ export function createResponsesWorld(options: ResponsesWorldOptions): World {
             const payload = line.slice(5).trim();
             if (!payload || payload === "[DONE]") continue;
             const event = JSON.parse(payload);
-            if (options.onStream && typeof event.delta === "string") {
-              if (event.type === "response.output_text.delta") options.onStream({ type: "answer", delta: event.delta });
-              if (event.type === "response.function_call_arguments.delta") {
-                const buffer = (fragments.get(event.output_index) ?? "") + event.delta;
-                const fields = /"(desc|title|content|text)"\s*:\s*("(?:[^"\\]|\\.)*")/g;
-                let consumed = 0;
-                for (const match of buffer.matchAll(fields)) {
-                  consumed = match.index + match[0].length;
-                  let text: string;
-                  try { text = JSON.parse(match[2]); } catch { continue; }
-                  if (text.trim()) options.onStream({ type: "activity", kind: match[1] as "desc" | "title" | "content" | "text", text });
-                }
-                fragments.set(event.output_index, buffer.slice(consumed));
+            if (onStream) {
+              if (event.type === "response.output_item.added" && event.item.type === "function_call") {
+                const { call_id, id, name } = event.item;
+                // The session rejects undeclared calls before invoking our tool hooks.
+                if (tools.some(tool => tool.name === name)) calls.set(event.output_index, componentStream(call_id ?? id, name, onStream));
+              } else if (event.type === "response.function_call_arguments.delta" && event.delta) {
+                calls.get(event.output_index)?.push(event.delta);
+              } else if (event.type === "response.output_text.delta" && event.delta) {
+                if (draft) draft.push(event.delta);
+                else onStream({ type: "answer", delta: event.delta });
               }
             }
             if (event.type === "response.output_item.done") items.push(event.item);
             if (event.type === "response.completed") {
               const result = event.response;
-              return parseAssistantReply(result?.output?.length ? result : { ...result, output: items }, model);
+              const reply = parseAssistantReply(result?.output?.length ? result : { ...result, output: items }, model);
+              if (reply.stopReason === "toolUse") draft?.discard();
+              for (const call of calls.values()) {
+                if (!reply.content.some(item => item.type === "toolCall" && item.id === call.id)) call.discard();
+              }
+              return reply;
             }
             if (event.type === "error" || event.type === "response.failed" || event.type === "response.incomplete") {
               const reason = event.response?.incomplete_details?.reason ?? event.response?.error?.code ?? event.code;
@@ -315,6 +324,8 @@ export function createResponsesWorld(options: ResponsesWorldOptions): World {
         throw new InterruptedResponse("模型输出中断，请继续未完成的章节。");
       } catch (error) {
         signal?.throwIfAborted();
+        draft?.discard();
+        for (const call of calls.values()) call.discard();
         if (error instanceof TypeError && error.cause) throw new InterruptedResponse("模型输出中断，请继续未完成的章节。");
         throw error;
       } finally {

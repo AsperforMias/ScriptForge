@@ -117,7 +117,7 @@ export function BookReader({ book, title, author, index, onIndex, covered, revie
     <div className="reader">
       <div className="reader-scroll" ref={article}>
         <div className="book-cover">
-          <Image src="/landscape.webp" fill alt="" unoptimized loading="eager" className="object-cover" />
+          <Image src="/coast.webp" fill alt="" unoptimized loading="eager" className="object-cover" />
           <div className="relative">
             <div className="flex items-center gap-2">
               <p className="book-type line-clamp-2 text-balance">{title}</p>
@@ -138,7 +138,7 @@ export function BookReader({ book, title, author, index, onIndex, covered, revie
       </div>
       <div className="reader-dock">
         <div className="flex items-center gap-1">
-          <Button aria-label="打开目录" className="md:hidden" size="icon-sm" variant="ghost" onClick={() => setDrawer(true)}><List /></Button>
+          <Button aria-label="打开目录" className="lg:hidden" size="icon-sm" variant="ghost" onClick={() => setDrawer(true)}><List /></Button>
           {multiple && <>
             <Button aria-label="上一篇" size="icon-sm" variant="ghost" onClick={() => pick(index - 1)} disabled={index === 1}><ChevronLeft /></Button>
             <span className="tabular-nums text-xs text-foreground-muted">{index} / {book.chapters.length}</span>

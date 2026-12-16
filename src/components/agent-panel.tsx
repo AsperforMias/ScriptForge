@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { BorderBeam } from "@appica/ui-react/border-beam";
 import { Button } from "@appica/ui-react/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@appica/ui-react/collapsible";
@@ -8,13 +8,13 @@ import { GradientGlow } from "@appica/ui-react/gradient-glow";
 import { Input } from "@appica/ui-react/input";
 import { Loader } from "@appica/ui-react/loader";
 import { Tabs, TabsList, TabsTrigger } from "@appica/ui-react/tabs";
-import { TextAnimate } from "@appica/ui-react/text-animate";
 import { Textarea } from "@appica/ui-react/textarea";
 import { ArrowBackUp, ArrowRight, ArrowUp, ChevronRight, FileDiff, PlayerStopFilled, Quote, X } from "@appica/icons-react";
 import type { AgentTarget, Revision } from "../types/api";
 import type { ConversationTurn } from "../features/workspace/storage";
 import type { ScreenplayDocument } from "../types/screenplay";
 import type { AgentRequest } from "../features/workspace/agent";
+import type { LiveOutput } from "../features/workspace/live-output";
 import { historyMatch } from "../lib/history";
 
 interface AgentPanelProps {
@@ -28,8 +28,8 @@ interface AgentPanelProps {
   unpin: () => void;
   focusRequest: number;
   status: string;
-  stream: string[];
-  answer: string;
+  stream: { id: number; text: string }[];
+  live: LiveOutput;
   undoTurn?: number;
   undo: () => void;
   stop: () => void;
@@ -39,16 +39,33 @@ interface AgentPanelProps {
   onPrompt: (value: string) => void;
 }
 
-function Activity({ status, stream }: { status: string; stream: string[] }) {
-  return <div className="activity-strip" role="status" aria-label={status}>
-    <div className="activity-window" aria-hidden="true">
-      <div className="activity-scroll" key={stream.at(-1)}>
-        {stream.slice(-4).map((line, i) => <div key={i}>{line}</div>)}
+function Activity({ status, stream, live, pinned }: Pick<AgentPanelProps, "status" | "stream" | "live" | "pinned">) {
+  const { description, scenes, following, edit, answer } = useSyncExternalStore(live.subscribe, live.getSnapshot, live.getSnapshot);
+  const output = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const line = answer || edit?.text;
+  const scene = scenes?.at(-1);
+  useLayoutEffect(() => {
+    if (!line) follow.current = true;
+    if (output.current && follow.current) output.current.scrollTop = output.current.scrollHeight;
+  }, [line]);
+  return <div className="activity-strip">
+    {line ? <div className="live-text" ref={output} aria-label={answer ? "助手正在回答" : "修改预览"} onScroll={event => {
+      const el = event.currentTarget;
+      follow.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 24;
+    }}>
+      {!answer && edit?.label && <span className="mb-1 block truncate text-xs text-foreground-muted">{edit.label}</span>}
+      <p>{line}</p>
+    </div> : !scene && <div className="activity-window" aria-hidden="true">
+      <div className="activity-scroll">
+        {stream.slice(-4).map(({ id, text }) => <div key={id}>{text}</div>)}
       </div>
-    </div>
-    <div className="live-status" aria-hidden="true">
+    </div>}
+    <div className="live-status" role="status">
       <Loader variant="dots" currentColor className="shrink-0 text-2xl" />
-      <TextAnimate effect="shimmer" className="min-w-0 truncate" by="char" key={status}>{status}</TextAnimate>
+      <span className="min-w-0 truncate">{description || status}</span>
+      {scene && !following ? <Button size="sm" variant="ghost" className="ms-auto shrink-0" onClick={() => live.follow(true)}>查看起草 <ArrowRight /></Button>
+        : pinned && !line && <span className="agent-context ms-auto max-w-[42%] shrink-0" title={pinned.label}>{pinned.label}</span>}
     </div>
   </div>;
 }
@@ -71,7 +88,8 @@ function Changes({ revision, searching }: { revision: Revision; searching: boole
   </Collapsible>;
 }
 
-function History({ conversation, revisions, doc, answer, status, setOpen, undoTurn, undo, onPrompt, inspect }: AgentPanelProps) {
+function History({ conversation, revisions, doc, live, status, setOpen, undoTurn, undo, onPrompt, inspect }: AgentPanelProps) {
+  const { answer, description, edit } = useSyncExternalStore(live.subscribe, live.getSnapshot, live.getSnapshot);
   const [tab, setTab] = useState(!conversation.length && revisions.length ? "changes" : "conversation");
   const [query, setQuery] = useState("");
   const log = useRef<HTMLDivElement>(null);
@@ -82,7 +100,7 @@ function History({ conversation, revisions, doc, answer, status, setOpen, undoTu
   const scenes = new Map(tab === "conversation" ? doc?.scenes.map(scene => [scene.id, scene]) : undefined);
   useEffect(() => {
     if (log.current && follow.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [tab, search, conversation, revisions, answer]);
+  }, [tab, search, conversation, revisions, answer, description, edit]);
   return <section className="agent-history sf-animate-in" aria-label="对话与改动">
     <div className="flex shrink-0 items-center gap-2 border-b border-border-muted p-2">
       <Tabs size="sm" value={tab} onValueChange={value => { follow.current = true; setTab(String(value)); }} variant="pill">
@@ -109,7 +127,7 @@ function History({ conversation, revisions, doc, answer, status, setOpen, undoTu
           </li>)}</ol></CollapsibleContent>
         </Collapsible>}
         {turn.reply && <p className={turn.state === "failed" ? "text-error-emphasis" : ""}>{turn.reply}</p>}
-        {turn.state === "running" && <p>{answer || status}</p>}
+        {turn.state === "running" && <p>{answer || edit?.text || description || status}</p>}
         {turn.state === "reverted" && <p className="text-xs text-foreground-muted">已撤回本次改动</p>}
         {turn.replacement !== undefined && <div className="agent-revision"><del>{turn.excerpt}</del><ins>{turn.replacement || "已删除"}</ins></div>}
         {turn.sceneIds.length > 0 && turn.state !== "reverted" && doc && <Collapsible className="changes">
@@ -129,7 +147,7 @@ function History({ conversation, revisions, doc, answer, status, setOpen, undoTu
 }
 
 export function AgentPanel(props: AgentPanelProps) {
-  const { conversation, open, setOpen, scope, pinned, unpin, focusRequest, status, stream, answer, stop, submit, prompt, onPrompt } = props;
+  const { conversation, open, setOpen, scope, pinned, unpin, focusRequest, status, stream, live, stop, submit, prompt, onPrompt } = props;
   const box = useRef<HTMLTextAreaElement>(null);
   const running = Boolean(status);
   const latest = conversation.at(-1);
@@ -147,18 +165,18 @@ export function AgentPanel(props: AgentPanelProps) {
     onKeyDown={event => { if (event.key === "Escape") { if (open) setOpen(false); else unpin(); } }}>
     <div className="agent-column">
       {open && <History {...props} />}
-      {running && !open && <Activity status={status} stream={answer ? [...stream, answer.slice(-120)] : stream} />}
+      {running && !open && <Activity status={status} stream={stream} live={live} pinned={pinned} />}
+      {pinned && !running && <div className="agent-anchor" data-pinned>
+        <Quote className="size-3.5 shrink-0" /><span className="agent-context" title={scope}>{scope}</span>
+        <Button className="ms-auto" aria-label="取消引用" type="button" size="icon-sm" variant="ghost" onClick={unpin}><X /></Button>
+      </div>}
+      {pinned?.excerpt && !running && <blockquote className="agent-excerpt">{pinned.excerpt}</blockquote>}
       <GradientGlow reveal={running} blur="md" from="var(--chart-1)" via="var(--chart-4)" to="var(--print)" className="composer-glow rounded-2xl">
         <BorderBeam className="rounded-2xl" reveal={running} color="var(--chart-4)" length={27} thickness={2} speed={3}>
           <form className="agent-composer" onSubmit={event => {
             event.preventDefault();
             if (!running && prompt.trim()) submit({ kind: "auto", instruction: prompt.trim() });
           }}>
-            {pinned && <div className="agent-anchor" data-pinned>
-              <Quote className="size-3.5 shrink-0" /><span className="agent-context" title={scope}>{scope}</span>
-              <Button className="ms-auto" aria-label="取消引用" type="button" size="icon-sm" variant="ghost" disabled={running} onClick={unpin}><X /></Button>
-            </div>}
-            {pinned?.excerpt && <blockquote className="agent-excerpt">{pinned.excerpt}</blockquote>}
             <div className="flex items-end gap-1">
               <Textarea aria-label="发给编剧助手" ref={box} className="field-sizing-content min-w-0 flex-1" name="prompt" rows={1} value={prompt}
                 autoComplete="off" onChange={event => onPrompt(event.target.value)}

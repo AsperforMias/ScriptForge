@@ -6,12 +6,14 @@ import { Sparkles } from "@appica/icons-react";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@appica/ui-react/tooltip";
 import type { AgentTarget } from "../types/api";
 import type { Manuscript } from "../lib/manuscript";
+import type { LiveOutput } from "../features/workspace/live-output";
 
 interface Direction {
   aim: (target: AgentTarget) => void;
   target?: AgentTarget;
   running: boolean;
   reading: Set<number>;
+  live: LiveOutput;
 }
 
 export const DirectionContext = createContext<Direction | null>(null);

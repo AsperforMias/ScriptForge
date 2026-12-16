@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { getErrorMessage } from "../../lib/format";
 import { streamScreenplay } from "../../lib/http";
 import type { AgentStreamEvent, GenerateRequest, TouchedTarget } from "../../types/api";
@@ -8,6 +8,7 @@ import { parseManuscript } from "../../lib/manuscript";
 import { insertDraftScenes } from "../../lib/screenplay-helpers";
 import { draftFromScript } from "./form";
 import { recordChange } from "./revisions";
+import { createLiveOutput } from "./live-output";
 import type { AgentAction, ConversationTurn, Snapshot } from "./storage";
 
 export type AgentRequest =
@@ -49,9 +50,11 @@ export function useAgent(setData: Dispatch<SetStateAction<Snapshot>>, showScene:
   const [status, setStatus] = useState("");
   const [touched, setTouched] = useState<TouchedTarget>();
   const [reading, setReading] = useState(new Set<number>());
-  const [stream, setStream] = useState<string[]>([]);
-  const [answer, setAnswer] = useState("");
+  const [stream, setStream] = useState<{ id: number; text: string }[]>([]);
+  const [live] = useState(createLiveOutput);
   useEffect(() => () => controller.current?.abort(), []);
+  // Retire the live surface in the same paint as the selected, committed scene.
+  useLayoutEffect(() => { if (!status) live.clear(); }, [live, status]);
 
   async function run(data: Snapshot, payload: GenerateRequest, request: AgentRequest, scope: string) {
     if (controller.current) return;
@@ -101,28 +104,36 @@ export function useAgent(setData: Dispatch<SetStateAction<Snapshot>>, showScene:
       publish(changed);
     }
     setStream([]);
-    setAnswer("");
+    live.start(target, payload.project, request.kind === "adapt" || target?.kind === "source" || target?.kind === "scene");
     function activity(text: string) {
       const line = text.replace(/\s+/g, " ").trim();
-      if (line) setStream(prev => prev.at(-1) === line ? prev : [...prev.slice(-5), line]);
+      if (line) setStream(prev => {
+        const last = prev.at(-1);
+        return last?.text === line ? prev : [...prev.slice(-3), { id: (last?.id ?? 0) + 1, text: line }];
+      });
     }
-    activity(scope);
+    if (target?.kind === "source" && payload.context?.chapter) {
+      const source = payload.source.chapters[payload.context.chapter - 1]?.content ?? payload.source.raw_text;
+      if (source) activity(source.slice(0, 160));
+    }
     setStatus(request.kind === "adapt" ? "正在阅读原文…" : "正在查阅…");
     publish();
     let reviewed = 0;
+    let latestScene: string | undefined;
     function onEvent(event: AgentStreamEvent) {
       if (ctrl.signal.aborted) return;
       switch (event.type) {
-        case "activity":
-          if (event.kind === "desc") setStatus(event.text);
-          activity(event.text);
+        case "patch":
+          live.push(event);
+          break;
+        case "tool_discard":
+          live.complete(event.id);
           break;
         case "answer":
-          if (request.kind === "auto") setAnswer(prev => prev + event.delta);
+          if (request.kind === "auto") live.push(event);
           break;
         case "tool_start": {
-          setAnswer("");
-          if (event.name === "start_writing") break;
+          if (event.name === "start_writing") { setStatus(event.desc || event.label); break; }
           const line = event.desc || [event.label, event.detail].filter(Boolean).join(" · ");
           if (event.name !== "finish") operation = line;
           activity(line);
@@ -130,9 +141,11 @@ export function useAgent(setData: Dispatch<SetStateAction<Snapshot>>, showScene:
           break;
         }
         case "tool_end":
+          live.complete(event.id, event.ok);
           if (event.ok && (event.name === "start_writing" || event.name === "finish")) break;
           log({ desc: event.desc || event.label, detail: event.detail, ok: event.ok });
           if (event.detail) activity(event.detail);
+          if (event.excerpt) activity(event.excerpt);
           if (!event.ok) setStatus("正在调整…");
           publish();
           break;
@@ -162,19 +175,20 @@ export function useAgent(setData: Dispatch<SetStateAction<Snapshot>>, showScene:
           const latest = event.changes.scenes.at(-1);
           setTouched({ kind: "scene", id: latest?.id });
           publish(current);
-          if (latest) showScene(latest.id);
+          if (latest) latestScene = latest.id;
           break;
         }
         case "state":
           current = event.screenplay;
           setTouched(event.touched);
           publish(current);
-          if (event.touched?.kind === "scene" && event.touched.id) showScene(event.touched.id);
+          if (event.touched?.kind === "scene" && event.touched.id) latestScene = event.touched.id;
           break;
       }
     }
     try {
       const result = await streamScreenplay(payload, { signal: ctrl.signal, onEvent });
+      await live.settle(ctrl.signal);
       ctrl.signal.throwIfAborted();
       const asking = result.readOnly;
       if (asking) record = { ...record, mode: "ask" };
@@ -223,6 +237,7 @@ export function useAgent(setData: Dispatch<SetStateAction<Snapshot>>, showScene:
         }
       }
       finish("done", result.agent.summary || (asking ? "未找到相关信息。" : "已更新剧本。"));
+      if (latestScene && live.getSnapshot().following) showScene(latestScene);
       return true;
     } catch (error) {
       if (ctrl.signal.aborted) finish("stopped", current !== originalDoc ? "已停止，保留了已写入的内容。" : "已停止，本次未写入内容。");
@@ -231,10 +246,9 @@ export function useAgent(setData: Dispatch<SetStateAction<Snapshot>>, showScene:
       controller.current = null;
       setStatus("");
       setReading(new Set());
-      setAnswer("");
       setStream([]);
       setTouched(undefined);
     }
   }
-  return { run, status, touched, reading, stream, answer, stop: () => controller.current?.abort() };
+  return { run, status, touched, reading, stream, live, stop: () => controller.current?.abort() };
 }

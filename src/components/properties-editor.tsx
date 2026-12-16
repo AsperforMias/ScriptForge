@@ -1,5 +1,6 @@
 "use client";
 
+import { useSyncExternalStore } from "react";
 import { Button } from "@appica/ui-react/button";
 import { Input } from "@appica/ui-react/input";
 import { CircleDashed, Plus, Trash } from "@appica/icons-react";
@@ -21,7 +22,9 @@ export function PropertiesEditor({
   title = "属性",
   owner,
 }: PropertiesEditorProps) {
-  const { target, running } = useDirection();
+  const { target, running, live } = useDirection();
+  const edit = useSyncExternalStore(live.subscribe, live.getEdit, live.getEdit);
+  const preview = edit?.field === "property" && edit.id === owner.id ? edit : undefined;
   const entries = Object.entries(properties);
 
   function renameKey(oldKey: string, newKey: string) {
@@ -90,7 +93,9 @@ export function PropertiesEditor({
                 inputSize="sm"
                 onChange={(event) => updateValue(key, event.target.value)}
                 placeholder={value === null ? "未知" : "属性值"}
-                value={value === null ? "" : propertyText(value)}
+                readOnly={running}
+                data-live-edit={preview?.property === key || undefined}
+                value={preview?.property === key ? preview.text : value === null ? "" : propertyText(value)}
               />
               <DirectEdit compact label={`让助手修改${key}`} target={{ ...owner, property: key, label: `${owner.label} · ${key}`, excerpt: value === null ? "未知" : propertyText(value) }} />
               <Button aria-label={`将${key}标为未知`} title="标为未知" size="icon-sm" variant="ghost" type="button"

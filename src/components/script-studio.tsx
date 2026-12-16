@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Button } from "@appica/ui-react/button";
 import { Chip } from "@appica/ui-react/chip";
 import { Field, FieldLabel } from "@appica/ui-react/field";
@@ -67,7 +67,8 @@ export function ScriptStudio({
   chapter,
   touched,
 }: ScriptStudioProps) {
-  const { target, running } = useDirection();
+  const { target, running, live } = useDirection();
+  const edit = useSyncExternalStore(live.subscribe, live.getEdit, live.getEdit);
   const [mode, setMode] = useState<"sheet" | "form">("sheet");
   const [editingBeatIndex, setEditingBeatIndex] = useState<number | null>(null);
 
@@ -326,7 +327,9 @@ export function ScriptStudio({
                       }))
                     }
                     placeholder="无标题场次"
-                    value={currentScene.title}
+                    value={edit?.field === "title" && edit.id === currentScene.id ? edit.text : currentScene.title}
+                    readOnly={running}
+                    data-live-edit={edit?.field === "title" && edit.id === currentScene.id || undefined}
                   />
 
                   {/* Objective & Summary */}
@@ -346,12 +349,15 @@ export function ScriptStudio({
 
                 {/* Screenplay Beats Flow */}
                 <div className="space-y-3">
-                  {currentScene.beats.map((beat, index) => {
-                    const isEditing = editingBeatIndex === index;
+                  {currentScene.beats.map((savedBeat, index) => {
+                    const preview = edit?.field === "beat" && edit.id === currentScene.id && edit.beat === index;
+                    const beat = preview ? { ...savedBeat, content: edit.text } : savedBeat;
+                    const isEditing = editingBeatIndex === index && !running;
                     const focused = target?.kind === "beat" && target.id === currentScene.id && target.beat === index;
                     return (
                       <div
                         data-beat={index} data-targeted={focused || undefined} data-working={running && focused || undefined}
+                        data-live-edit={preview || undefined}
                         className={`group relative rounded-lg px-2 py-2 transition-colors ${
                           isEditing
                             ? "bg-background-subtle ring-1 ring-border-strong"
