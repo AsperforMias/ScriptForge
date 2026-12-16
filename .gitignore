@@ -21,6 +21,7 @@ build/
 .nuxt/
 coverage/
 next-env.d.ts
+*.tsbuildinfo
 
 # Runtime data
 tmp/

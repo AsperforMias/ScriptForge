@@ -1,26 +1,19 @@
 import type { GenerateRequest } from "../../types/api";
+import type { Manuscript } from "../../lib/manuscript";
 import type { WorkspaceFormValues } from "./form";
-import { parseNotes } from "./form";
 
-export function mapDraftToGenerateRequest(draft: WorkspaceFormValues): GenerateRequest {
-  const rawText = draft.rawText?.trim() ?? "";
+export function mapDraftToGenerateRequest(draft: WorkspaceFormValues, book: Manuscript): GenerateRequest {
   return {
     source: {
-      title: draft.title.trim() || "未命名作品",
-      author: draft.author.trim(),
-      chapters: rawText
-        ? []
-        : draft.chapters.map((chapter, index) => ({
-            index: index + 1,
-            title: chapter.title,
-            content: chapter.content,
-          })),
-      ...(rawText ? { raw_text: rawText } : {}),
+      title: draft.title.trim() || book.title || "未命名作品",
+      author: draft.author.trim() || book.author,
+      chapters: book.indexed ? book.chapters : [],
+      raw_text: book.indexed ? undefined : book.chapters[0]?.content,
     },
     adaptation: {
       style: draft.style.trim() || "标准剧本",
       audience: draft.audience.trim(),
-      notes: parseNotes(draft.notesText),
+      notes: draft.notesText.split(/\r?\n/).map((note) => note.trim()).filter(Boolean),
     },
   };
 }

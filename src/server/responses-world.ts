@@ -8,7 +8,8 @@ import type {
   ToolResult,
   World,
 } from "agent-loop-dsl/src/core/types";
-import { GenerationError } from "./errors";
+import { GenerationError, InterruptedResponse } from "./errors";
+import type { AgentStreamEvent } from "../types/api";
 
 export interface AgentToolHandler {
   info: ToolInfo;
@@ -20,6 +21,7 @@ export interface ResponsesWorldOptions {
   model: string;
   apiKey: string;
   handlers: AgentToolHandler[];
+  onStream?: (event: AgentStreamEvent) => void;
   onToolStart?: (call: ToolCall) => void;
   onToolEnd?: (call: ToolCall, result: { text: string; isError: boolean }) => void;
 }
@@ -190,7 +192,20 @@ function parseAssistantReply(
 
 export function createResponsesWorld(options: ResponsesWorldOptions): World {
   const { baseURL, model, apiKey, handlers, onToolStart, onToolEnd } = options;
-  const tools = handlers.map((handler) => handler.info);
+  const tools = handlers.map(({ info }) => {
+    const parameters = info.parameters as { properties?: Record<string, unknown>; required?: string[] };
+    return {
+      ...info,
+      parameters: {
+        ...parameters,
+        properties: {
+          desc: { type: ["string", "null"], description: "给用户看的简短中文操作标题。写出具体人物、事件或正在核对的问题，如『核对林冲认出陆谦的时机』。不要复述工具说明，不要写推理过程。" },
+          ...parameters.properties,
+        },
+        required: ["desc", ...(parameters.required ?? [])],
+      } as typeof info.parameters,
+    };
+  });
   const modelInfo: Model<Api> = {
     id: model,
     name: model,
@@ -211,6 +226,7 @@ export function createResponsesWorld(options: ResponsesWorldOptions): World {
     async llm(req: LLMRequest, signal?: AbortSignal) {
       const body: Record<string, unknown> = {
         model,
+        stream: true,
         instructions: req.system,
         input: toResponsesInput(req.messages),
       };
@@ -220,6 +236,7 @@ export function createResponsesWorld(options: ResponsesWorldOptions): World {
           name: tool.name,
           description: tool.description,
           parameters: tool.parameters,
+          strict: false,
         }));
         if (req.options?.toolChoice === "none") {
           body.tool_choice = "none";
@@ -237,63 +254,97 @@ export function createResponsesWorld(options: ResponsesWorldOptions): World {
         },
         body: JSON.stringify(body),
         signal,
+      }).catch((error: unknown) => {
+        if (signal?.aborted) throw error;
+        const code = error instanceof Error && error.cause && typeof error.cause === "object" && "code" in error.cause ? String(error.cause.code) : "";
+        const ErrorType = code === "UND_ERR_HEADERS_TIMEOUT" || code === "UND_ERR_SOCKET" || code === "ECONNRESET" ? InterruptedResponse : GenerationError;
+        throw new ErrorType(`模型服务连接中断${code ? `（${code}）` : ""}，可继续未完成的章节。`);
       });
-
-      const payload = await response.text();
       if (!response.ok) {
-        console.error("Responses API error", response.status, payload);
-        throw new GenerationError(`AI 服务返回 ${response.status}`, 502);
+        await response.body?.cancel();
+        const ErrorType = [502, 503, 504].includes(response.status) ? InterruptedResponse : GenerationError;
+        throw new ErrorType(`模型服务返回 ${response.status}，请检查服务状态后继续。`);
       }
-
-      let parsed: unknown;
+      if (!response.headers.get("content-type")?.includes("text/event-stream")) {
+        return parseAssistantReply(await response.json(), model);
+      }
+      if (!response.body) throw new GenerationError("模型没有返回内容。");
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let pending = "";
+      const items: unknown[] = [];
+      // Only finished, public tool fields are previews. The actual edits still go through the tool handler.
+      const fragments = new Map<number, string>();
       try {
-        parsed = JSON.parse(payload);
-      } catch {
-        throw new GenerationError("AI 服务返回了无法解析的 JSON", 502);
+        while (true) {
+          const { value, done } = await reader.read();
+          const lines = (pending + (value ?? "")).split(/\r?\n/);
+          pending = done ? "" : lines.pop()!;
+          for (const line of lines) {
+            if (!line.startsWith("data:")) continue;
+            const payload = line.slice(5).trim();
+            if (!payload || payload === "[DONE]") continue;
+            const event = JSON.parse(payload);
+            if (options.onStream && typeof event.delta === "string") {
+              if (event.type === "response.output_text.delta") options.onStream({ type: "answer", delta: event.delta });
+              if (event.type === "response.function_call_arguments.delta") {
+                const buffer = (fragments.get(event.output_index) ?? "") + event.delta;
+                const fields = /"(desc|title|content|text)"\s*:\s*("(?:[^"\\]|\\.)*")/g;
+                let consumed = 0;
+                for (const match of buffer.matchAll(fields)) {
+                  consumed = match.index + match[0].length;
+                  let text: string;
+                  try { text = JSON.parse(match[2]); } catch { continue; }
+                  if (text.trim()) options.onStream({ type: "activity", kind: match[1] as "desc" | "title" | "content" | "text", text });
+                }
+                fragments.set(event.output_index, buffer.slice(consumed));
+              }
+            }
+            if (event.type === "response.output_item.done") items.push(event.item);
+            if (event.type === "response.completed") {
+              const result = event.response;
+              return parseAssistantReply(result?.output?.length ? result : { ...result, output: items }, model);
+            }
+            if (event.type === "error" || event.type === "response.failed" || event.type === "response.incomplete") {
+              const reason = event.response?.incomplete_details?.reason ?? event.response?.error?.code ?? event.code;
+              const ErrorType = reason === "server_error" || reason === "max_output_tokens" ? InterruptedResponse : GenerationError;
+              throw new ErrorType(`模型未完成本次生成${reason ? `（${reason}）` : ""}，可以继续改编。`);
+            }
+          }
+          if (done) break;
+        }
+        throw new InterruptedResponse("模型输出中断，请继续未完成的章节。");
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (error instanceof TypeError && error.cause) throw new InterruptedResponse("模型输出中断，请继续未完成的章节。");
+        throw error;
+      } finally {
+        reader.releaseLock();
       }
-      return parseAssistantReply(parsed, model);
     },
 
-    async tool(call: ToolCall, _ctx): Promise<ToolResult> {
+    async tool(call: ToolCall, _ctx, signal): Promise<ToolResult> {
+      signal?.throwIfAborted();
       onToolStart?.(call);
       const handler = handlers.find((item) => item.info.name === call.name);
-      if (!handler) {
-        const text = `未知工具: ${call.name}`;
-        onToolEnd?.(call, { text, isError: true });
-        return {
-          role: "toolResult",
-          toolCallId: call.id,
-          toolName: call.name,
-          content: [{ type: "text", text }],
-          isError: true,
-          timestamp: Date.now(),
-        };
+      let result: {text: string; isError?: boolean};
+      if (call.argumentsError) {
+        result = { text: `工具参数无法解析，请重新提交：${call.argumentsError}`, isError: true };
+      } else if (!handler) {
+        result = { text: `未知工具: ${call.name}`, isError: true };
+      } else {
+        try {
+          result = await handler.run(call.arguments);
+        } catch (error) {
+          signal?.throwIfAborted();
+          result = { text: error instanceof Error ? error.message : "工具执行失败", isError: true };
+        }
       }
-
-      try {
-        const result = await handler.run(call.arguments);
-        const isError = Boolean(result.isError);
-        onToolEnd?.(call, { text: result.text, isError });
-        return {
-          role: "toolResult",
-          toolCallId: call.id,
-          toolName: call.name,
-          content: [{ type: "text", text: result.text }],
-          isError,
-          timestamp: Date.now(),
-        };
-      } catch (error) {
-        const text = error instanceof Error ? error.message : "工具执行失败";
-        onToolEnd?.(call, { text, isError: true });
-        return {
-          role: "toolResult",
-          toolCallId: call.id,
-          toolName: call.name,
-          content: [{ type: "text", text }],
-          isError: true,
-          timestamp: Date.now(),
-        };
-      }
+      const isError = Boolean(result.isError);
+      onToolEnd?.(call, { text: result.text, isError });
+      return {
+        role: "toolResult", toolCallId: call.id, toolName: call.name,
+        content: [{ type: "text", text: result.text }], isError, timestamp: Date.now(),
+      };
     },
 
     async readFile() {

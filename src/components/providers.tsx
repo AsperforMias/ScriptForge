@@ -11,7 +11,7 @@ export function Providers({ children }: { children: ReactNode }) {
       <TooltipProvider delay={300}>
         <ToastProvider timeout={3600}>
           {children}
-          <Toaster position="bottom-right" progress timeout={3600} />
+          <Toaster className="bottom-20" position="bottom-right" progress timeout={3600} />
         </ToastProvider>
       </TooltipProvider>
     </ThemeProvider>

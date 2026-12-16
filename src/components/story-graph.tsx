@@ -33,6 +33,7 @@ import {
   getEntityTypeStyle,
   nextId,
   propertyText,
+  withoutEntity,
 } from "../lib/screenplay-helpers";
 import type { TouchedTarget } from "../types/api";
 import type {
@@ -41,6 +42,9 @@ import type {
   ScreenplayRelation,
 } from "../types/screenplay";
 import { PropertiesEditor } from "./properties-editor";
+import { DirectEdit, useDirection } from "./direct-edit";
+import { Toggle } from "@appica/ui-react/toggle";
+import { ToggleGroup } from "@appica/ui-react/toggle-group";
 
 interface StoryGraphProps {
   screenplay: ScreenplayDocument;
@@ -168,7 +172,11 @@ export function StoryGraph({
   onJumpToScene,
   touched,
 }: StoryGraphProps) {
-  const [viewMode, setViewMode] = useState<"graph" | "list">("graph");
+  const { running, target } = useDirection();
+  const [viewMode, setViewMode] = useState<"graph" | "list">(() => {
+    const compact = window.matchMedia("(max-width: 48rem)").matches;
+    return screenplay.entities.length > (compact ? 9 : 32) ? "list" : "graph";
+  });
   const [typeFilters, setTypeFilters] = useState<string[]>([]);
   const knownEntityTypesRef = useRef<Set<string>>(new Set());
   const [query, setQuery] = useState("");
@@ -195,18 +203,6 @@ export function StoryGraph({
     [screenplay.relations],
   );
 
-  // Preserve dragged node positions while computing placements for new entities
-  useEffect(() => {
-    const computed = computeInitialLayout(screenplay.entities, screenplay.relations);
-    setPositions((prev) => {
-      const next: Record<string, NodePos> = {};
-      for (const entity of screenplay.entities) {
-        next[entity.id] = prev[entity.id] ?? computed[entity.id] ?? { x: CANVAS_W / 2, y: CANVAS_H / 2 };
-      }
-      return next;
-    });
-  }, [screenplay.entities, screenplay.relations]);
-
   // Auto-reselect newly appearing types when a type filter is active
   useEffect(() => {
     const previous = knownEntityTypesRef.current;
@@ -220,7 +216,7 @@ export function StoryGraph({
     });
   }, [entityTypes]);
 
-  const filteredEntities = useMemo(() => {
+  const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
     return screenplay.entities.filter((entity) => {
       const entityType = entity.type.trim();
@@ -235,6 +231,17 @@ export function StoryGraph({
     });
   }, [screenplay.entities, typeFilters, query]);
 
+  const filteredEntities = useMemo(() => {
+    if (!query.trim() || typeFilters.length) return matches;
+    const matched = new Set(matches.map(e => e.id));
+    const related = new Set<string>();
+    for (const r of screenplay.relations) {
+      if (matched.has(r.from)) related.add(r.to);
+      if (matched.has(r.to)) related.add(r.from);
+    }
+    return [...matches, ...screenplay.entities.filter(e => !matched.has(e.id) && related.has(e.id))];
+  }, [matches, query, screenplay.entities, screenplay.relations, typeFilters]);
+
   const visibleEntityIds = useMemo(
     () => new Set(filteredEntities.map((entity) => entity.id)),
     [filteredEntities],
@@ -247,6 +254,13 @@ export function StoryGraph({
       ),
     [screenplay.relations, visibleEntityIds],
   );
+
+  useEffect(() => {
+    if (viewMode !== "graph") return;
+    setPositions(computeInitialLayout(filteredEntities, visibleRelations));
+    setPan({x: 0, y: 0});
+    setZoom(1);
+  }, [viewMode, query, typeFilters, filteredEntities.length]);
 
   const degreeMap = useMemo(() => {
     const counts = new Map<string, number>();
@@ -308,7 +322,7 @@ export function StoryGraph({
   }
 
   function resetLayout() {
-    setPositions(computeInitialLayout(screenplay.entities, screenplay.relations));
+    setPositions(computeInitialLayout(filteredEntities, visibleRelations));
     setPan({ x: 0, y: 0 });
     setZoom(1);
   }
@@ -334,11 +348,7 @@ export function StoryGraph({
   }
 
   function removeEntity(id: string) {
-    onChange({
-      ...screenplay,
-      entities: screenplay.entities.filter((item) => item.id !== id),
-      relations: screenplay.relations.filter((rel) => rel.from !== id && rel.to !== id),
-    });
+    onChange({ ...screenplay, ...withoutEntity(screenplay, id) });
     if (selectedEntityId === id) onSelectEntity(null);
   }
 
@@ -449,39 +459,15 @@ export function StoryGraph({
   const hasSelection = Boolean(selectedEntity || selectedRelation);
 
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-      {/* Floating Top Glass Bar */}
-      <div className="pointer-events-none absolute inset-x-4 top-4 z-20 flex flex-wrap items-center justify-between gap-2">
-        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-background-soft p-1.5 shadow-sm backdrop-blur-md">
-          <div className="inline-flex rounded-lg border border-border bg-background-muted p-0.5">
-            <button
-              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                viewMode === "graph"
-                  ? "bg-background text-foreground-intense shadow-2xs"
-                  : "text-foreground-muted hover:text-foreground"
-              }`}
-              onClick={() => setViewMode("graph")}
-              type="button"
-            >
-              <Network className="size-3.5" />
-              图谱
-            </button>
-            <button
-              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                viewMode === "list"
-                  ? "bg-background text-foreground-intense shadow-2xs"
-                  : "text-foreground-muted hover:text-foreground"
-              }`}
-              onClick={() => setViewMode("list")}
-              type="button"
-            >
-              <List className="size-3.5" />
-              清单
-            </button>
-          </div>
-
+    <div className="relative flex min-h-0 flex-1 flex-col gap-3 px-3 pt-3 md:px-6 md:pt-5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 max-w-full flex-1 items-center gap-2 max-lg:basis-full">
+          <ToggleGroup aria-label="图谱视图" className="shrink-0" value={[viewMode]} onValueChange={value => { if (value[0] === "graph" || value[0] === "list") setViewMode(value[0]); }}>
+            <Toggle value="graph" render={<Button variant="ghost" size="sm"><Network />图谱</Button>} />
+            <Toggle value="list" render={<Button variant="ghost" size="sm"><List />清单</Button>} />
+          </ToggleGroup>
           {entityTypes.length > 0 ? (
-            <div className="flex flex-wrap items-center gap-1">
+            <div className="flex min-w-0 items-center gap-1 overflow-x-auto py-1 *:shrink-0">
               <Chip
                 onClick={() => setTypeFilters([])}
                 size="sm"
@@ -514,8 +500,8 @@ export function StoryGraph({
           ) : null}
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <div className="relative w-44">
+        <div className="flex min-w-0 items-center gap-1.5 max-lg:w-full">
+          <div className="relative min-w-0 flex-1 lg:w-44">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-foreground-muted" />
             <Input
               aria-label="筛选实体"
@@ -566,11 +552,11 @@ export function StoryGraph({
       ) : null}
 
       {/* Main split: Graph/List + Inspector */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1fr)_320px]">
+      <div className="relative grid min-h-0 flex-1 grid-cols-1 gap-3">
         {viewMode === "graph" ? (
-          <div className="relative min-h-[460px] overflow-hidden rounded-xl border border-border bg-background">
+          <div className="relative min-h-0 overflow-hidden rounded-xl border border-border bg-background">
             {filteredEntities.length === 0 ? (
-              <div className="flex h-full min-h-[460px] flex-col items-center justify-center gap-3 p-6 text-center">
+              <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
                 <LayoutGrid className="size-6 text-foreground-muted" />
                 <p className="text-sm text-foreground-muted">
                   {screenplay.entities.length === 0 ? "还没有实体节点" : "没有匹配的实体"}
@@ -583,7 +569,7 @@ export function StoryGraph({
             ) : (
               <>
                 <svg
-                  className="h-full min-h-[540px] w-full cursor-grab select-none active:cursor-grabbing"
+                  className="h-full w-full cursor-grab touch-none select-none active:cursor-grabbing"
                   onPointerDown={(event) => {
                     if (event.target === event.currentTarget) {
                       dragRef.current = {
@@ -643,7 +629,7 @@ export function StoryGraph({
                       const isConnected =
                         !focusId || rel.from === focusId || rel.to === focusId;
                       const isLive =
-                        touched?.kind === "relation" && touched.id === rel.id;
+                        (touched?.kind === "relation" && touched.id === rel.id) || (running && target?.kind === "relation" && target.id === rel.id);
 
                       const mx = (a.x + b.x) / 2;
                       const my = (a.y + b.y) / 2;
@@ -677,6 +663,7 @@ export function StoryGraph({
                             markerEnd={emphasized ? "url(#sf-arrow-active)" : "url(#sf-arrow)"}
                             stroke={emphasized ? "var(--color-primary)" : "var(--color-border-strong)"}
                             strokeDasharray={isLive ? "5 4" : undefined}
+                            className={isLive ? "live-link" : undefined}
                             strokeWidth={emphasized ? 2 : 1.35}
                           />
                           <g transform={`translate(${labelX} ${labelY})`}>
@@ -712,7 +699,7 @@ export function StoryGraph({
                       const radius = Math.min(28, 17 + degree * 2);
                       const isSelected = selectedEntityId === entity.id;
                       const isConnectSource = connectFromId === entity.id;
-                      const isLive = touched?.kind === "entity" && touched.id === entity.id;
+                      const isLive = (touched?.kind === "entity" && touched.id === entity.id) || (running && target?.kind === "entity" && target.id === entity.id);
                       const dimmed = connectedIds !== null && !connectedIds.has(entity.id);
 
                       return (
@@ -732,7 +719,7 @@ export function StoryGraph({
                           opacity={dimmed ? 0.2 : 1}
                           transform={`translate(${pos.x} ${pos.y})`}
                         >
-                          {isLive || isConnectSource ? (
+                          {isLive ? (
                             <circle
                               className="sf-live-ring"
                               fill="none"
@@ -814,10 +801,11 @@ export function StoryGraph({
             )}
           </div>
         ) : (
-          <div className="grid min-h-[460px] grid-cols-1 gap-3 md:grid-cols-2">
-            <ScrollArea className="max-h-[540px] rounded-xl border border-border bg-background p-2">
+          <div className="grid min-h-0 grid-cols-1 gap-3 max-md:grid-rows-2 md:grid-cols-2">
+            <ScrollArea className="min-h-0 rounded-xl border border-border bg-background p-2">
               <div className="space-y-1.5">
-                {filteredEntities.map((entity) => {
+                {matches.length === 0 && <p className="py-8 text-center text-sm text-foreground-muted">没有匹配的实体</p>}
+                {matches.map((entity) => {
                   const style = getEntityTypeStyle(entity.type, entityTypes);
                   const active = selectedEntityId === entity.id;
                   const propCount = Object.keys(entity.properties ?? {}).length;
@@ -853,7 +841,7 @@ export function StoryGraph({
               </div>
             </ScrollArea>
 
-            <ScrollArea className="max-h-[540px] rounded-xl border border-border bg-background p-2">
+            <ScrollArea className="min-h-0 rounded-xl border border-border bg-background p-2">
               <div className="space-y-1.5">
                 {visibleRelations.length === 0 ? (
                   <p className="py-10 text-center text-xs text-foreground-muted">暂无关系</p>
@@ -892,7 +880,7 @@ export function StoryGraph({
 
         {/* Floating On-Demand Inspector Sheet (Only visible when a node or edge is selected) */}
         {hasSelection ? (
-        <aside className="sf-animate-in absolute top-20 right-4 bottom-24 z-20 flex w-80 max-w-[calc(100%-2rem)] flex-col overflow-hidden rounded-2xl border border-border bg-background-soft shadow-xl backdrop-blur-xl">
+        <aside data-working={running && target?.id === (selectedEntity?.id ?? selectedRelation?.id) || undefined} className="sf-inspector sf-animate-in absolute inset-y-3 right-3 z-20 flex w-80 max-w-[calc(100%-1.5rem)] flex-col overflow-hidden rounded-2xl border border-border bg-background-soft shadow-xl backdrop-blur-xl">
           {selectedEntity ? (
             <ScrollArea className="min-h-0 flex-1">
               <div className="space-y-4 p-4">
@@ -903,7 +891,7 @@ export function StoryGraph({
                         getEntityTypeStyle(selectedEntity.type, entityTypes).dotClass
                       }`}
                     />
-                    <span className="font-mono text-xs text-foreground-muted">{selectedEntity.id}</span>
+                    <DirectEdit label="修改实体" target={{ kind: "entity", id: selectedEntity.id, label: selectedEntity.name }} />
                   </div>
                   <Button
                     aria-label="关闭检查器"
@@ -951,6 +939,7 @@ export function StoryGraph({
                 <PropertiesEditor
                   onChange={(properties) => updateEntity(selectedEntity.id, { properties })}
                   properties={selectedEntity.properties ?? {}}
+                  owner={{ kind: "entity", id: selectedEntity.id, label: selectedEntity.name }}
                 />
 
                 <Separator />
@@ -1066,9 +1055,7 @@ export function StoryGraph({
             <ScrollArea className="min-h-0 flex-1">
               <div className="space-y-4 p-4">
                 <div className="flex items-start justify-between gap-2">
-                  <span className="font-mono text-xs text-foreground-muted">
-                    {selectedRelation.id}
-                  </span>
+                  <DirectEdit label="修改关系" target={{ kind: "relation", id: selectedRelation.id, label: `${getEntityLabel(screenplay.entities, selectedRelation.from)} · ${selectedRelation.type} · ${getEntityLabel(screenplay.entities, selectedRelation.to)}` }} />
                   <Button
                     aria-label="关闭检查器"
                     onClick={() => onSelectRelation(null)}
@@ -1093,7 +1080,7 @@ export function StoryGraph({
                       value={selectedRelation.from || null}
                     >
                       <SelectTrigger className="w-full">
-                        <SelectValue placeholder="选择起点" />
+                        <SelectValue placeholder="选择起点">{getEntityLabel(screenplay.entities, selectedRelation.from) || undefined}</SelectValue>
                       </SelectTrigger>
                       <SelectContent>
                         {screenplay.entities.map((entity) => (
@@ -1135,7 +1122,7 @@ export function StoryGraph({
                       value={selectedRelation.to || null}
                     >
                       <SelectTrigger className="w-full">
-                        <SelectValue placeholder="选择终点" />
+                        <SelectValue placeholder="选择终点">{getEntityLabel(screenplay.entities, selectedRelation.to) || undefined}</SelectValue>
                       </SelectTrigger>
                       <SelectContent>
                         {screenplay.entities.map((entity) => (
@@ -1153,6 +1140,7 @@ export function StoryGraph({
                 <PropertiesEditor
                   onChange={(properties) => updateRelation(selectedRelation.id, { properties })}
                   properties={selectedRelation.properties ?? {}}
+                  owner={{ kind: "relation", id: selectedRelation.id, label: selectedRelation.type }}
                   title="关系属性"
                 />
 

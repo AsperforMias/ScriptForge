@@ -1,23 +1,5 @@
 import type { AgentStreamEvent, GenerateRequest, GenerateResponse } from "../types/api";
 
-export async function generateScreenplay(
-  payload: GenerateRequest,
-  signal?: AbortSignal,
-): Promise<GenerateResponse> {
-  const response = await fetch("/api/generate", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-    signal,
-  });
-
-  const body = (await response.json()) as GenerateResponse & { error?: string };
-  if (!response.ok) {
-    throw new Error(body.error || "生成失败");
-  }
-  return body;
-}
-
 export async function streamScreenplay(
   payload: GenerateRequest,
   options: {
@@ -33,6 +15,9 @@ export async function streamScreenplay(
     },
     body: JSON.stringify(payload),
     signal: options.signal,
+  }).catch((error: unknown) => {
+    if (options.signal?.aborted) throw error;
+    throw new Error("无法连接改编服务，请检查网络和服务是否已启动后重试。", { cause: error });
   });
 
   if (!response.ok) {
@@ -96,7 +81,7 @@ export async function streamScreenplay(
   }
 
   if (!finalResponse) {
-    throw new Error("生成流意外结束");
+    throw new Error("改编连接已中断，请重新提交。");
   }
   return finalResponse;
 }

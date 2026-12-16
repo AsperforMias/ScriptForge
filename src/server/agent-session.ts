@@ -1,0 +1,69 @@
+import { guard, OutOfFuel } from "agent-loop-dsl/src/core/run";
+import type { Messages } from "agent-loop-dsl/src/core/types";
+import { toolCalls, user } from "agent-loop-dsl/src/lib/msg";
+import { start } from "agent-loop-dsl/src/session";
+import { truncate } from "agent-loop-dsl/src/steps/compaction/truncate";
+import type { AgentTrace } from "@/types/api";
+import { GenerationError } from "./errors";
+import { createResponsesWorld, type ResponsesWorldOptions } from "./responses-world";
+
+interface SessionOptions extends ResponsesWorldOptions {
+  signal?: AbortSignal;
+  task: string;
+  system: string;
+  complete: () => boolean;
+  acceptAnswer?: boolean;
+  onTurn?: (turn: number) => void;
+  nextStep: () => string;
+}
+
+export function modelSettings() {
+  const baseURL = (process.env.OPENAI_BASE_URL ?? process.env.LLM_BASE_URL)?.trim();
+  const model = (process.env.OPENAI_MODEL ?? process.env.LLM_MODEL)?.trim();
+  const apiKey = (process.env.OPENAI_API_KEY ?? process.env.LLM_API_KEY)?.trim();
+  if (!baseURL || !model || !apiKey) throw new GenerationError("请在服务端配置模型地址、名称和密钥。", 500);
+  return { baseURL, model, apiKey };
+}
+
+export async function runSession(options: SessionOptions): Promise<AgentTrace> {
+  const { task, system, signal, complete, nextStep, onTurn } = options;
+  const trace = { turns: 0, toolCalls: 0, summary: "" };
+  const io = guard(createResponsesWorld(options), {
+    fuel: Number(process.env.AGENT_FUEL) || 200,
+    emit(event) {
+      if (event.type === "tool") trace.toolCalls++;
+    },
+  });
+  const session = start(task, { io, signal, window: Number(process.env.AGENT_CONTEXT_WINDOW) || 120000 }, {
+    system: `${system}\n每次调用工具用 desc 向用户写一个短标题，如“比对林冲两次赴约的措辞”。只写一个动宾短语。不列情节、不复述用户要求、不写思考过程或工具名。不同操作分别描述，确实没有可说明的内容时填 null。`,
+    remember: truncate({ threshold: 0.85, target: 0.5 }),
+  });
+  let history: Messages = [session.task];
+  try {
+    while (!complete()) {
+      signal?.throwIfAborted();
+      const turn = ++trace.turns;
+      onTurn?.(turn);
+      const reply = await session.query(history);
+      if (session.isOverflow(reply)) {
+        const smaller = await session.recover(history, turn);
+        if (!smaller) throw new GenerationError("模型上下文不足，请缩小本次改编范围。");
+        history = smaller;
+        continue;
+      }
+      if (options.acceptAnswer && !toolCalls(reply).length) {
+        const answer = reply.content.flatMap(part => part.type === "text" ? [part.text] : []).join("\n").trim();
+        if (answer) return { ...trace, summary: answer };
+      }
+      const results = await session.execute(reply, history, turn, { parallel: false });
+      if (complete()) break;
+      history.push(reply, ...results);
+      if (!toolCalls(reply).length) history.push(user(nextStep(), history));
+      history = await session.remember(history, turn);
+    }
+    return trace;
+  } catch (error) {
+    if (error instanceof OutOfFuel) throw new GenerationError("本轮已达到模型调用预算，可从已保存的进度继续。", 422);
+    throw error;
+  }
+}

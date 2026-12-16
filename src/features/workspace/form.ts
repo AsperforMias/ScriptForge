@@ -1,6 +1,8 @@
-export interface WorkspaceChapterDraft {
-  title: string;
-  content: string;
+import type { ScreenplayDocument } from "../../types/screenplay";
+
+export function draftFromScript(doc: ScreenplayDocument, rawText = ""): WorkspaceFormValues {
+  return { rawText, title: doc.source.title, author: doc.source.author ?? "", style: doc.adaptation.style,
+    audience: doc.adaptation.audience ?? "", notesText: doc.adaptation.notes?.join("\n") ?? "" };
 }
 
 export interface WorkspaceFormValues {
@@ -9,15 +11,7 @@ export interface WorkspaceFormValues {
   style: string;
   audience: string;
   notesText: string;
-  rawText?: string;
-  chapters: WorkspaceChapterDraft[];
-}
-
-export function createEmptyChapterDraft(index: number): WorkspaceChapterDraft {
-  return {
-    title: `第${index}章`,
-    content: "",
-  };
+  rawText: string;
 }
 
 export const blankWorkspaceFormValues: WorkspaceFormValues = {
@@ -26,19 +20,5 @@ export const blankWorkspaceFormValues: WorkspaceFormValues = {
   style: "",
   audience: "",
   notesText: "",
-  chapters: [createEmptyChapterDraft(1), createEmptyChapterDraft(2), createEmptyChapterDraft(3)],
+  rawText: "",
 };
-
-export function cloneWorkspaceFormValues(values: WorkspaceFormValues): WorkspaceFormValues {
-  return {
-    ...values,
-    chapters: values.chapters.map((chapter) => ({ ...chapter })),
-  };
-}
-
-export function parseNotes(notesText: string) {
-  return notesText
-    .split(/\r?\n|,/)
-    .map((note) => note.trim())
-    .filter(Boolean);
-}

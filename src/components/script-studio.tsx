@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@appica/ui-react/button";
 import { Chip } from "@appica/ui-react/chip";
 import { Field, FieldLabel } from "@appica/ui-react/field";
@@ -41,6 +41,10 @@ import type {
   ScreenplayScene,
 } from "../types/screenplay";
 import { EntityPreview } from "./entity-preview";
+import { DirectEdit, useDirection } from "./direct-edit";
+import { ToggleGroup } from "@appica/ui-react/toggle-group";
+import { Toggle } from "@appica/ui-react/toggle";
+import { Toolbar, ToolbarButton } from "@appica/ui-react/toolbar";
 
 interface ScriptStudioProps {
   screenplay: ScreenplayDocument;
@@ -48,6 +52,8 @@ interface ScriptStudioProps {
   selectedSceneId: string | null;
   onSelectScene: (id: string | null) => void;
   onInspectEntity: (entityId: string) => void;
+  chapter: number;
+  onReadChapter?: (index: number, quote?: string) => void;
   touched?: TouchedTarget | null;
 }
 
@@ -57,8 +63,11 @@ export function ScriptStudio({
   selectedSceneId,
   onSelectScene,
   onInspectEntity,
+  onReadChapter,
+  chapter,
   touched,
 }: ScriptStudioProps) {
+  const { target, running } = useDirection();
   const [mode, setMode] = useState<"sheet" | "form">("sheet");
   const [editingBeatIndex, setEditingBeatIndex] = useState<number | null>(null);
 
@@ -68,6 +77,15 @@ export function ScriptStudio({
     null;
 
   const entityOptions = screenplay.entities;
+  const activeButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const orientation = window.matchMedia("(min-width: 64rem)");
+    const reveal = () => activeButton.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    reveal();
+    orientation.addEventListener("change", reveal);
+    setEditingBeatIndex(null);
+    return () => orientation.removeEventListener("change", reveal);
+  }, [currentScene?.id]);
 
   function updateScene(sceneId: string, updater: (scene: ScreenplayScene) => ScreenplayScene) {
     onChange({
@@ -78,20 +96,18 @@ export function ScriptStudio({
 
   function addScene() {
     const id = nextId("scene", screenplay.scenes.map((scene) => scene.id), 3);
-    const defaultLocation = entityOptions[0]?.id ?? "";
     const nextScene: ScreenplayScene = {
       id,
       title: `新场景 ${screenplay.scenes.length + 1}`,
-      source_chapters: [1],
+      source_chapters: [chapter],
       slugline: {
-        interior_exterior: "INT",
-        location_id: defaultLocation,
-        time: "NIGHT",
+        interior_exterior: null,
+        location_id: null,
+        time: null,
       },
-      summary: "",
-      objective: "",
+      summary: null,
+      objective: null,
       beats: [{ type: "action", content: "" }],
-      notes: { adaptation_reason: "", open_questions: [] },
     };
     onChange({ ...screenplay, scenes: [...screenplay.scenes, nextScene] });
     onSelectScene(id);
@@ -119,7 +135,7 @@ export function ScriptStudio({
     const beat: ScreenplayBeat = {
       type,
       content: "",
-      ...(type === "dialogue" && entityOptions[0] ? { entity_id: entityOptions[0].id } : {}),
+      ...(type === "dialogue" ? { entity_id: null } : {}),
     };
     const nextIndex = currentScene.beats.length;
     updateScene(currentScene.id, (scene) => ({
@@ -161,9 +177,8 @@ export function ScriptStudio({
   }
 
   return (
-    <div className="mx-auto flex min-h-0 w-full max-w-screen-2xl flex-1 flex-col gap-6 px-4 pt-6 lg:flex-row lg:px-6">
-      {/* Quiet Borderless Scene Outline Rail */}
-      <aside className="flex shrink-0 flex-col gap-2 lg:w-56">
+    <div className="script-stage mx-auto flex min-h-0 w-full max-w-screen-2xl flex-1 flex-col gap-3 px-3 pt-3 lg:flex-row lg:gap-6 lg:px-6 lg:pt-5">
+      <aside className="scene-rail flex min-h-0 min-w-0 shrink-0 flex-col gap-2">
         <div className="flex items-center justify-between gap-2 px-2">
           <span className="text-xs font-medium tracking-wide text-foreground-muted">
             场次 · {screenplay.scenes.length}
@@ -174,8 +189,8 @@ export function ScriptStudio({
           </Button>
         </div>
 
-        <ScrollArea className="min-h-0 flex-1 lg:pb-24">
-          <div className="flex gap-1.5 overflow-x-auto pb-1 lg:flex-col lg:gap-0.5 lg:overflow-x-visible lg:pb-0">
+        <ScrollArea className="min-h-0 max-lg:h-19 lg:flex-1" scrollShadow scrollbarVisibility="auto" viewportProps={{ "aria-label": "场次列表" }}>
+          <div className="flex gap-1.5 overflow-x-auto px-1 pt-1 pb-2 lg:flex-col lg:gap-0.5 lg:overflow-x-visible lg:pb-5">
             {screenplay.scenes.length === 0 ? (
               <div className="px-3 py-8 text-center text-xs text-foreground-muted">
                 暂无场景
@@ -186,7 +201,7 @@ export function ScriptStudio({
                 const isLive = touched?.kind === "scene" && touched.id === scene.id;
                 return (
                   <div
-                    className={`group relative flex shrink-0 items-start gap-2 rounded-xl px-2.5 py-2 transition-all lg:shrink ${
+                    className={`group relative flex shrink-0 items-start gap-2 rounded-lg px-2.5 py-2.5 transition-colors max-lg:max-w-56 lg:shrink ${
                       active
                         ? "bg-background shadow-xs ring-1 ring-border"
                         : "hover:bg-background-soft"
@@ -194,6 +209,8 @@ export function ScriptStudio({
                     key={scene.id}
                   >
                     <button
+                      aria-current={active ? "page" : undefined}
+                      ref={active ? activeButton : undefined}
                       className="flex min-w-0 flex-1 items-start gap-2 text-left"
                       onClick={() => {
                         onSelectScene(scene.id);
@@ -212,13 +229,13 @@ export function ScriptStudio({
                           {scene.title || scene.id}
                         </span>
                         <span className="mt-0.5 block truncate font-mono text-xs text-foreground-muted">
-                          {scene.slugline.interior_exterior} ·{" "}
+                          {scene.slugline.interior_exterior ? `${scene.slugline.interior_exterior} · ` : ""}
                           {getEntityLabel(entityOptions, scene.slugline.location_id) || "未定地点"}
                         </span>
                       </span>
                     </button>
 
-                    <div className="flex shrink-0 flex-col opacity-0 transition-opacity group-hover:opacity-100">
+                    <div className="flex shrink-0 flex-col opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
                       <button
                         aria-label="上移场次"
                         className="rounded p-0.5 text-foreground-muted hover:bg-background-muted hover:text-foreground disabled:opacity-30"
@@ -246,72 +263,45 @@ export function ScriptStudio({
         </ScrollArea>
       </aside>
 
-      {/* Hero Editorial Screenplay Paper Sheet (True Visual Center of Gravity) */}
-      <div className="flex min-h-0 min-w-0 flex-1 justify-center">
+      <div className="flex min-h-0 min-w-0 flex-1">
       {currentScene ? (
-        <div className="flex min-h-0 w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-border bg-background shadow-sm lg:mb-24">
-          {/* Quiet Stage Header */}
+        <div className="script-paper flex min-h-0 w-full flex-col overflow-hidden" data-working={running && target?.kind === "scene" && target.id === currentScene.id || undefined}>
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border-muted px-6 py-3">
-            <div className="flex items-center gap-2">
-              <div className="inline-flex rounded-lg border border-border bg-background-muted p-0.5">
-                <button
-                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                    mode === "sheet"
-                      ? "bg-background text-foreground-intense shadow-2xs"
-                      : "text-foreground-muted hover:text-foreground"
-                  }`}
-                  onClick={() => setMode("sheet")}
-                  type="button"
-                >
-                  <Eye className="size-3.5" />
-                  成稿
-                </button>
-                <button
-                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
-                    mode === "form"
-                      ? "bg-background text-foreground-intense shadow-2xs"
-                      : "text-foreground-muted hover:text-foreground"
-                  }`}
-                  onClick={() => setMode("form")}
-                  type="button"
-                >
-                  <Pencil className="size-3.5" />
-                  结构
-                </button>
-              </div>
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <ToggleGroup aria-label="场景视图" value={[mode]} onValueChange={value => { if (value[0] === "sheet" || value[0] === "form") setMode(value[0]); }}>
+                <Toggle value="sheet" render={<Button type="button" variant="ghost" size="sm"><Eye />成稿</Button>} />
+                <Toggle value="form" render={<Button type="button" variant="ghost" size="sm"><Pencil />结构</Button>} />
+              </ToggleGroup>
 
               {currentScene.source_chapters.length > 0 ? (
-                <div className="hidden items-center gap-1 sm:flex">
-                  {currentScene.source_chapters.map((chapterIndex) => (
-                    <Chip key={chapterIndex} size="sm" variant="soft">
-                      第 {chapterIndex} 章
-                    </Chip>
-                  ))}
+                <div className="flex max-w-full items-center gap-1 overflow-x-auto">
+                  {currentScene.source_chapters.map(index => {
+                    const chapter = screenplay.source.chapters.find(c => c.index === index);
+                    const label = chapter?.title.split(/\s+/)[0] || `第 ${index} 章`;
+                    return onReadChapter ? (
+                      <Chip key={index} size="sm" variant="soft" title={chapter?.title} onClick={() => onReadChapter(index)}>{label}</Chip>
+                    ) : <span className="text-xs text-foreground-muted" key={index}>{label}</span>;
+                  })}
                 </div>
               ) : null}
             </div>
 
-            <Button
-              className="text-foreground-muted hover:bg-error-soft hover:text-error-emphasis"
-              onClick={() => removeScene(currentScene.id)}
-              size="sm"
-              type="button"
-              variant="ghost"
-            >
-              <Trash data-icon="start" />
-              删除场次
-            </Button>
+            <div className="flex items-center gap-1">
+              <DirectEdit label="修改本场" target={{ kind: "scene", id: currentScene.id, label: `场景 · ${currentScene.title}` }} />
+              <Button aria-label="删除场次" title="删除场次" className="text-foreground-muted hover:bg-error-soft hover:text-error-emphasis"
+                onClick={() => removeScene(currentScene.id)} size="icon-sm" type="button" variant="ghost"><Trash /></Button>
+            </div>
           </div>
 
           {mode === "sheet" ? (
-            <ScrollArea className="min-h-0 flex-1">
-              <div className="sf-animate-in mx-auto max-w-2xl space-y-7 px-6 py-9 sm:px-12">
+            <ScrollArea className="min-h-0 flex-1" key={currentScene.id} scrollShadow viewportProps={{ "aria-label": "剧本成稿" }}>
+              <div className="sf-animate-in mx-auto max-w-3xl space-y-7 px-5 py-8 sm:px-12 lg:py-12">
                 {/* Slugline */}
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs tracking-wide text-foreground-muted">
-                    <span className="font-semibold text-foreground">
+                    {currentScene.slugline.interior_exterior && <span className="font-semibold text-foreground">
                       {currentScene.slugline.interior_exterior}.
-                    </span>
+                    </span>}
                     {currentScene.slugline.location_id ? (
                       <EntityPreview
                         className="font-mono text-xs font-semibold text-foreground-intense"
@@ -322,14 +312,13 @@ export function ScriptStudio({
                     ) : (
                       <span>未指定地点</span>
                     )}
-                    <span>—</span>
-                    <span>{currentScene.slugline.time || "TIME"}</span>
+                    {currentScene.slugline.time && <span>— {currentScene.slugline.time}</span>}
                   </div>
 
                   {/* Seamless Title */}
                   <input
                     aria-label="场景标题"
-                    className="w-full bg-transparent text-2xl font-semibold tracking-tight text-foreground-intense outline-none placeholder:text-foreground-subtle"
+                    className="book-type w-full bg-transparent py-1 text-2xl font-semibold text-foreground-intense outline-none placeholder:text-foreground-subtle focus-visible:ring-2 focus-visible:ring-ring-input sm:text-3xl"
                     onChange={(event) =>
                       updateScene(currentScene.id, (scene) => ({
                         ...scene,
@@ -342,7 +331,7 @@ export function ScriptStudio({
 
                   {/* Objective & Summary */}
                   {currentScene.summary || currentScene.objective ? (
-                    <div className="space-y-1 border-l-2 border-border-strong pl-3.5 text-sm leading-6 text-foreground-muted">
+                    <div className="space-y-2 text-sm leading-7 text-foreground">
                       {currentScene.summary ? <p>{currentScene.summary}</p> : null}
                       {currentScene.objective ? (
                         <p className="text-xs text-foreground-subtle">
@@ -356,59 +345,34 @@ export function ScriptStudio({
                 <Separator />
 
                 {/* Screenplay Beats Flow */}
-                <div className="space-y-4">
+                <div className="space-y-3">
                   {currentScene.beats.map((beat, index) => {
                     const isEditing = editingBeatIndex === index;
+                    const focused = target?.kind === "beat" && target.id === currentScene.id && target.beat === index;
                     return (
                       <div
-                        className={`group relative rounded-xl px-4 py-3 transition-colors ${
+                        data-beat={index} data-targeted={focused || undefined} data-working={running && focused || undefined}
+                        className={`group relative rounded-lg px-2 py-2 transition-colors ${
                           isEditing
                             ? "bg-background-subtle ring-1 ring-border-strong"
                             : "hover:bg-background-subtle"
                         }`}
                         key={index}
                         onClick={() => {
-                          if (!isEditing) setEditingBeatIndex(index);
+                          if (!isEditing && !window.getSelection()?.toString() && !running) setEditingBeatIndex(index);
                         }}
                       >
-                        {/* Quiet Hover / Active Action Strip */}
-                        <div
-                          className={`absolute top-2 right-2 z-10 flex items-center gap-0.5 rounded-lg border border-border bg-background-soft p-0.5 backdrop-blur-md transition-opacity ${
-                            isEditing ? "opacity-100" : "opacity-0 group-hover:opacity-100"
-                          }`}
-                          onClick={(event) => event.stopPropagation()}
-                        >
-                          <button
-                            aria-label="上移"
-                            className="rounded p-1 text-foreground-muted hover:bg-background-muted hover:text-foreground disabled:opacity-30"
-                            disabled={index === 0}
-                            onClick={() => moveBeat(index, -1)}
-                            type="button"
-                          >
-                            <ArrowUp className="size-3.5" />
-                          </button>
-                          <button
-                            aria-label="下移"
-                            className="rounded p-1 text-foreground-muted hover:bg-background-muted hover:text-foreground disabled:opacity-30"
-                            disabled={index === currentScene.beats.length - 1}
-                            onClick={() => moveBeat(index, 1)}
-                            type="button"
-                          >
-                            <ArrowDown className="size-3.5" />
-                          </button>
-                          <button
-                            aria-label="移除片段"
-                            className="rounded p-1 text-foreground-muted hover:bg-error-soft hover:text-error-emphasis"
-                            onClick={() => removeBeat(index)}
-                            type="button"
-                          >
-                            <Trash className="size-3.5" />
-                          </button>
-                        </div>
+                        <Toolbar aria-label="片段操作" className={`beat-actions ${isEditing ? "is-editing" : ""}`} onClick={event => event.stopPropagation()}>
+                          <DirectEdit compact label={`让助手修改第 ${index + 1} 个片段`} target={{ kind: "beat", id: currentScene.id, beat: index,
+                            label: `${BEAT_TYPE_LABEL[beat.type]} ${index + 1} · ${currentScene.title}`, excerpt: beat.content }} />
+                          <ToolbarButton aria-label="上移" disabled={index === 0 || running} onClick={() => moveBeat(index, -1)} render={<Button size="icon-sm" variant="ghost"><ArrowUp /></Button>} />
+                          <ToolbarButton aria-label="下移" disabled={index === currentScene.beats.length - 1 || running} onClick={() => moveBeat(index, 1)} render={<Button size="icon-sm" variant="ghost"><ArrowDown /></Button>} />
+                          <ToolbarButton aria-label="移除片段" disabled={running} onClick={() => removeBeat(index)} render={<Button size="icon-sm" variant="ghost"><Trash /></Button>} />
+                        </Toolbar>
 
                         {isEditing ? (
                           <div className="space-y-2.5 pt-1" onClick={(event) => event.stopPropagation()}>
-                            <div className="flex flex-wrap items-center gap-2 pr-20">
+                            <div className="flex flex-wrap items-center gap-2">
                               <Select
                                 onValueChange={(value) => {
                                   if (typeof value === "string") {
@@ -422,7 +386,7 @@ export function ScriptStudio({
                                 value={beat.type}
                               >
                                 <SelectTrigger className="w-28">
-                                  <SelectValue />
+                                  <SelectValue>{BEAT_TYPE_LABEL[beat.type]}</SelectValue>
                                 </SelectTrigger>
                                 <SelectContent>
                                   {BEAT_TYPES.map((type) => (
@@ -437,14 +401,14 @@ export function ScriptStudio({
                                 <Select
                                   onValueChange={(value) =>
                                     updateBeat(index, {
-                                      entity_id: typeof value === "string" ? value : undefined,
+                                      entity_id: typeof value === "string" ? value : null,
                                     })
                                   }
                                   size="sm"
                                   value={beat.entity_id || null}
                                 >
                                   <SelectTrigger className="w-40" clearable>
-                                    <SelectValue placeholder="说话实体" />
+                                    <SelectValue placeholder="说话实体">{getEntityLabel(entityOptions, beat.entity_id) || undefined}</SelectValue>
                                   </SelectTrigger>
                                   <SelectContent>
                                     {entityOptions.map((entity) => (
@@ -460,7 +424,7 @@ export function ScriptStudio({
                                 aria-label="情绪或提示"
                                 className="w-32"
                                 inputSize="sm"
-                                onChange={(event) => updateBeat(index, { emotion: event.target.value })}
+                                onChange={(event) => updateBeat(index, { emotion: event.target.value || null })}
                                 placeholder="情绪 / 语气"
                                 value={beat.emotion ?? ""}
                               />
@@ -475,6 +439,10 @@ export function ScriptStudio({
                                 if (event.key === "Escape") {
                                   setEditingBeatIndex(null);
                                 }
+                              }}
+                              aria-label="剧本片段"
+                              onBlur={event => {
+                                if (!event.currentTarget.parentElement?.parentElement?.contains(event.relatedTarget)) setEditingBeatIndex(null);
                               }}
                               placeholder="写下动作、对白或镜头调度…"
                               rows={3}
@@ -502,7 +470,7 @@ export function ScriptStudio({
                                 </span>
                               ) : null}
                             </div>
-                            <p className="text-sm leading-7 text-foreground">
+                            <p className="script-copy book-type text-foreground-intense">
                               {beat.content || "点击输入对白…"}
                             </p>
                           </div>
@@ -545,6 +513,10 @@ export function ScriptStudio({
                   ))}
                 </div>
 
+                {currentScene.evidence && <blockquote className="border-s-2 border-border-strong ps-4 text-sm leading-7 text-foreground-muted">
+                  <p className="book-type">「{currentScene.evidence.quote}」</p>
+                  {onReadChapter && <Button size="sm" variant="ghost" onClick={() => onReadChapter(currentScene.evidence!.chapter_index, currentScene.evidence!.quote)}>查看出处</Button>}
+                </blockquote>}
                 {/* Adaptation Notes Footer */}
                 {(currentScene.notes?.adaptation_reason ||
                   (currentScene.notes?.open_questions?.length ?? 0) > 0) ? (
@@ -573,8 +545,8 @@ export function ScriptStudio({
               </div>
             </ScrollArea>
           ) : (
-            <ScrollArea className="min-h-0 flex-1">
-              <div className="space-y-5 p-6">
+            <ScrollArea className="min-h-0 flex-1" scrollShadow viewportProps={{ "aria-label": "场景结构" }}>
+              <div className="space-y-5 p-6 pb-10">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_180px]">
                   <Field>
                     <FieldLabel>场景标题</FieldLabel>
@@ -593,14 +565,17 @@ export function ScriptStudio({
                     <FieldLabel>来源章节</FieldLabel>
                     <Input
                       inputSize="sm"
-                      onChange={(event) =>
-                        updateScene(currentScene.id, (scene) => ({
-                          ...scene,
-                          source_chapters: parseChapterList(event.target.value),
-                        }))
-                      }
+                      key={currentScene.source_chapters.join(",")}
+                      onBlur={event => {
+                        const indexes = parseChapterList(event.target.value);
+                        if (indexes.join(",") === currentScene.source_chapters.join(",")) return;
+                        updateScene(currentScene.id, scene => ({
+                          ...scene, source_chapters: indexes,
+                          evidence: scene.evidence && !indexes.includes(scene.evidence.chapter_index) ? null : scene.evidence,
+                        }));
+                      }}
                       placeholder="1, 2"
-                      value={currentScene.source_chapters.join(", ")}
+                      defaultValue={currentScene.source_chapters.join(", ")}
                     />
                   </Field>
                 </div>
@@ -610,21 +585,16 @@ export function ScriptStudio({
                     <FieldLabel>内外景</FieldLabel>
                     <Select
                       onValueChange={(value) => {
-                        if (typeof value === "string") {
-                          updateScene(currentScene.id, (scene) => ({
-                            ...scene,
-                            slugline: {
-                              ...scene.slugline,
-                              interior_exterior: value as InteriorExterior,
-                            },
-                          }));
-                        }
+                        updateScene(currentScene.id, (scene) => ({
+                          ...scene,
+                          slugline: { ...scene.slugline, interior_exterior: value as InteriorExterior | null },
+                        }));
                       }}
                       size="sm"
                       value={currentScene.slugline.interior_exterior}
                     >
-                      <SelectTrigger className="w-full">
-                        <SelectValue />
+                      <SelectTrigger className="w-full" clearable>
+                        <SelectValue placeholder="未指定" />
                       </SelectTrigger>
                       <SelectContent>
                         {INT_EXT_OPTIONS.map((option) => (
@@ -644,7 +614,7 @@ export function ScriptStudio({
                           ...scene,
                           slugline: {
                             ...scene.slugline,
-                            location_id: typeof value === "string" ? value : "",
+                            location_id: typeof value === "string" ? value : null,
                           },
                         }))
                       }
@@ -652,7 +622,7 @@ export function ScriptStudio({
                       value={currentScene.slugline.location_id || null}
                     >
                       <SelectTrigger className="w-full" clearable>
-                        <SelectValue placeholder="选择地点实体" />
+                        <SelectValue placeholder="选择地点实体">{getEntityLabel(entityOptions, currentScene.slugline.location_id) || undefined}</SelectValue>
                       </SelectTrigger>
                       <SelectContent>
                         {entityOptions.map((entity) => (
@@ -671,11 +641,11 @@ export function ScriptStudio({
                       onChange={(event) =>
                         updateScene(currentScene.id, (scene) => ({
                           ...scene,
-                          slugline: { ...scene.slugline, time: event.target.value },
+                          slugline: { ...scene.slugline, time: event.target.value || null },
                         }))
                       }
                       placeholder="NIGHT / DAY"
-                      value={currentScene.slugline.time}
+                      value={currentScene.slugline.time ?? ""}
                     />
                   </Field>
                 </div>
@@ -688,11 +658,11 @@ export function ScriptStudio({
                       onChange={(event) =>
                         updateScene(currentScene.id, (scene) => ({
                           ...scene,
-                          summary: event.target.value,
+                          summary: event.target.value || null,
                         }))
                       }
                       rows={3}
-                      value={currentScene.summary}
+                      value={currentScene.summary ?? ""}
                     />
                   </Field>
                   <Field>
@@ -702,7 +672,7 @@ export function ScriptStudio({
                       onChange={(event) =>
                         updateScene(currentScene.id, (scene) => ({
                           ...scene,
-                          objective: event.target.value,
+                          objective: event.target.value || null,
                         }))
                       }
                       rows={3}
@@ -721,7 +691,7 @@ export function ScriptStudio({
                       onChange={(event) =>
                         updateScene(currentScene.id, (scene) => ({
                           ...scene,
-                          notes: { ...scene.notes, adaptation_reason: event.target.value },
+                          notes: { ...scene.notes, adaptation_reason: event.target.value || null },
                         }))
                       }
                       rows={3}
@@ -754,9 +724,9 @@ export function ScriptStudio({
           )}
         </div>
       ) : (
-        <div className="flex min-h-[420px] w-full max-w-3xl flex-col items-center justify-center gap-3 rounded-2xl border border-border bg-background p-8 text-center shadow-sm lg:mb-24">
+        <div className="script-paper flex w-full flex-col items-center justify-center gap-3 p-8 text-center">
           <Script className="size-6 text-foreground-muted" />
-          <p className="text-sm text-foreground-muted">暂无场景</p>
+          <p className="text-sm text-foreground-muted">{screenplay.source.chapters.some(c => c.adaptation === null) ? "尚无场景，可在原文中核对标记的章节。" : "暂无场景"}</p>
           <Button onClick={addScene} size="sm" type="button" variant="outline">
             <Plus data-icon="start" />
             新建第一场
@@ -764,8 +734,6 @@ export function ScriptStudio({
         </div>
       )}
       </div>
-      {/* Balancing spacer on xl screens so paper sheet sits dead-center */}
-      <div className="hidden w-56 shrink-0 xl:block" />
     </div>
   );
 }

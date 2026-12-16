@@ -7,9 +7,13 @@ export type JsonValue = string | number | boolean | null | JsonValue[] | { [key:
 export type Properties = Record<string, JsonValue>;
 
 export interface SourceChapter {
+  adaptation?: null;
+  review_note?: string | null;
   index: number;
   title: string;
-  summary?: string;
+  summary?: string | null;
+  start?: number;
+  end?: number;
 }
 
 export interface ScreenplayEntity {
@@ -30,8 +34,8 @@ export interface ScreenplayRelation {
 export interface ScreenplayBeat {
   type: BeatType;
   content: string;
-  entity_id?: string;
-  emotion?: string;
+  entity_id?: string | null;
+  emotion?: string | null;
 }
 
 export interface ScreenplayScene {
@@ -39,17 +43,18 @@ export interface ScreenplayScene {
   title: string;
   source_chapters: number[];
   slugline: {
-    interior_exterior: InteriorExterior;
-    location_id: string;
-    time: string;
+    interior_exterior: InteriorExterior | null;
+    location_id: string | null;
+    time: string | null;
   };
-  summary: string;
-  objective?: string;
+  summary: string | null;
+  objective?: string | null;
+  evidence?: { chapter_index: number; quote: string } | null;
   beats: ScreenplayBeat[];
   notes?: {
-    adaptation_reason?: string;
-    open_questions?: string[];
-  };
+    adaptation_reason?: string | null;
+    open_questions?: string[] | null;
+  } | null;
 }
 
 export interface ScreenplayDocument {

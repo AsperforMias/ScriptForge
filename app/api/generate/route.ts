@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { parseManuscript } from "@/lib/manuscript";
 import { GenerationError, generateScreenplay } from "@/server/generate";
 import type { AgentStreamEvent, GenerateRequest } from "@/types/api";
 
@@ -17,23 +18,39 @@ function readRequest(body: unknown): GenerateRequest {
   req.adaptation.audience = req.adaptation.audience?.trim() || "";
   req.adaptation.notes = Array.isArray(req.adaptation.notes) ? req.adaptation.notes : [];
   const hasRawText = typeof req.source.raw_text === "string" && req.source.raw_text.trim().length > 0;
-  const chapters = Array.isArray(req.source.chapters) ? req.source.chapters : [];
-  req.source.chapters = chapters;
-  if (!hasRawText) {
-    if (chapters.length < 3) {
-      throw new Error("至少需要 3 个章节，或导入整本 TXT 原文");
-    }
-    if (chapters.some((chapter) => !chapter.title?.trim() || !chapter.content?.trim())) {
-      throw new Error("章节标题和正文不能为空");
-    }
+  if (hasRawText) {
+    const book = parseManuscript(req.source.raw_text!);
+    req.source.chapters = book.indexed ? book.chapters : [];
+    req.source.raw_text = book.indexed ? undefined : book.chapters[0]?.content;
+    if (book.title && req.source.title === "未命名作品") req.source.title = book.title;
+    req.source.author ||= book.author;
+  } else {
+    req.source.raw_text = undefined;
+    if (!Array.isArray(req.source.chapters)) req.source.chapters = [];
+    req.source.chapters.forEach((chapter, i) => {
+      if (!chapter?.title?.trim() || !chapter.content?.trim()) throw new Error("章节标题和正文不能为空");
+      chapter.index = i + 1;
+    });
+  }
+  if (req.chapter_indexes && (!Array.isArray(req.chapter_indexes) || !req.chapter_indexes.length ||
+    req.chapter_indexes.some((id) => !Number.isInteger(id) || id < 1 || id > req.source.chapters.length))) {
+    throw new Error("请选择原文中存在的章节。");
   }
   if (
     req.project &&
-    (!Array.isArray(req.project.entities) ||
+    (!Array.isArray(req.project.source?.chapters) ||
+      !Array.isArray(req.project.entities) ||
       !Array.isArray(req.project.relations) ||
       !Array.isArray(req.project.scenes))
   ) {
     throw new Error("project 格式无效");
+  }
+  if ((req.mode === "ask" || req.mode === "edit" || req.mode === "auto") && !req.instruction?.trim()) throw new Error("请输入问题或修改要求。");
+  if (!req.source.raw_text && !req.source.chapters.length && !(req.project && req.instruction?.trim())) {
+    throw new Error("请粘贴或导入小说原文。");
+  }
+  if (req.project && !req.source.raw_text && !req.source.chapters.length) {
+    req.source.chapters = req.project.source.chapters.map(({ index, title }) => ({ index, title, content: "" }));
   }
   return req;
 }
@@ -61,36 +78,22 @@ export async function POST(request: Request) {
   }
 
   const encoder = new TextEncoder();
+  const cancelled = new AbortController();
+  const signal = AbortSignal.any([request.signal, cancelled.signal]);
   const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
-      let closed = false;
-      const send = (event: AgentStreamEvent) => {
-        if (closed) return;
-        try {
-          controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
-        } catch {
-          closed = true;
-        }
-      };
-
-      try {
-        const response = await generateScreenplay(req, {
-          signal: request.signal,
-          onEvent: send,
-        });
-        send({ type: "done", response });
-      } catch (error) {
-        if (!request.signal.aborted) {
-          const message = error instanceof Error ? error.message : "生成失败";
-          console.error("generate stream failed", error);
-          send({ type: "error", message });
-        }
-      } finally {
-        if (!closed) {
-          closed = true;
-          controller.close();
-        }
+    start(controller) {
+      function send(event: AgentStreamEvent) {
+        if (!cancelled.signal.aborted) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
       }
+      void generateScreenplay(req, { signal, onEvent: send })
+        .then((response) => send({ type: "done", response }))
+        .catch((error: unknown) => {
+          if (!signal.aborted) send({ type: "error", message: error instanceof Error ? error.message : "生成失败" });
+        })
+        .finally(() => { if (!cancelled.signal.aborted) controller.close(); });
+    },
+    cancel() {
+      cancelled.abort();
     },
   });
 

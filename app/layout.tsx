@@ -2,12 +2,13 @@ import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import "@fontsource-variable/geist";
 import "@fontsource-variable/jetbrains-mono";
+import "@fontsource-variable/noto-serif-sc";
 import { Providers } from "@/components/providers";
 import "./globals.css";
 
 export const metadata: Metadata = {
   title: "ScriptForge",
-  description: "Draft structured screenplays from multi-chapter Chinese novels.",
+  description: "导入小说，阅读原文，逐章改编与打磨剧本。",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

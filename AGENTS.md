@@ -2,79 +2,22 @@
 
 ## Project Overview
 
-ScriptForge is a Next.js 16 App Router + React 19 app that turns a 3+ chapter novel into an editable, structured screenplay draft. The core idea: LLMs build the screenplay incrementally through an agent loop and project tools instead of emitting one giant JSON/YAML blob.
-
-Key product invariants:
-- Users input either at least 3 complete chapters or import a whole `.txt` novel.
-- JSON (`ScreenplayDocument`) is the internal state format.
-- TOML is the only human-facing edit/import/export format. Do not expose JSON or YAML as user-facing formats.
-- Entities and their properties are intentionally non-fixed: arbitrary entity types, arbitrary `properties`, and arbitrary relation types.
-- Workspace state, original draft, and current TOML are persisted in browser `localStorage` under `scriptforge:workspace:v3` (300 ms debounced).
+ScriptForge is a Next.js workspace for reading novels and producing editable, source-linked screenplay drafts. User-facing copy is Chinese. The user can ask questions, adapt specific chapters or the whole book, and revise a project in place. JSON carries internal state and tool calls. TOML is the screenplay interchange format. Manuscripts can be pasted or imported as TXT or Markdown.
 
 ## Architecture & Data Flow
 
-### End-to-end flow
-
-1. `src/components/workspace.tsx` owns top-level UI state (draft form, current `ScreenplayDocument`, original/edited TOML, instructions, running state, notices).
-2. `src/features/workspace/mapper.ts` maps `WorkspaceFormValues` to `GenerateRequest`:
-   - raw TXT mode → `source.chapters = []` + `source.raw_text`
-   - manual mode → `source.chapters = [{ index, title, content }]`
-3. `src/lib/http.ts` posts to `/api/generate`.
-4. `app/api/generate/route.ts` validates request shape (title/style required; non-empty `raw_text` or ≥3 complete chapters; project arrays `entities/relations/scenes` when continuing). Bad input → 400; `GenerationError.status` otherwise; fallback 500. Route runs on Node (`export const runtime = "nodejs"`).
-5. `src/server/generate.ts` calls `runScreenplayAgent(req)`, then rebuilds top-level `source` and `adaptation` from the request and returns `{ screenplay, agent }`.
-6. `src/server/screenplay-agent.ts` builds an in-memory `AgentState` and runs the agent loop.
-7. `src/server/responses-world.ts` implements the `agent-loop-dsl` `World` against the Responses API. All model calls use `POST ${OPENAI_BASE_URL}/responses`; never add chat-completions calls.
-8. Result JSON is serialized to TOML by `src/lib/formats.ts`; edits are parsed back to JSON; export/copy operate on TOML.
-
-### Agent loop and tools
-
-- Core loop is `agent-loop-dsl` (GitHub dep `mizorewww/agent-loop-dsl`), not a hand-written model-call loop. Imported from deep paths like `agent-loop-dsl/src/session`, `src/core/run`, `src/core/types`, `src/lib/msg`.
-- `runScreenplayAgent`:
-  - `guard(world, { fuel })` limits total LLM/tool steps (`AGENT_FUEL`, default 200, min 10).
-  - `start(task, run, { system, remember: truncate(...) })` + explicit program loop.
-  - Each turn: `session.query(history)` → overflow recovery via `session.recover` → `session.execute(reply, history, turn, { parallel: false })` → stop on `state.finished`; if reply has no tool calls, validate and either finish or inject a user nudge listing issues; otherwise `session.remember`.
-  - `AGENT_CONTEXT_WINDOW` (default 120000, min 8000) controls compaction.
-- Agent state lives in `AgentState`: `rawText`, `chapters`, `entities`, `relations`, `scenes`, `finished`, `summary`.
-- If `raw_text` is present, state starts with no chapters. The agent must inspect the manuscript (`read_manuscript`, `search_manuscript`) and call `set_chapters` with ordered, non-overlapping `start`/`end` character offsets (at least 3 chapters) before chapter tools work.
-- Tools are defined in `buildTools(state)` using the helper:
-  ```ts
-  tool(name, description, JSONSchema, (args: JsonObject) => ({ text, isError? }))
-  ```
-  - `ok(value)` returns `JSON.stringify(value)`; `fail(message)` sets `isError: true`.
-  - Always coerce LLM args with `asString`, `asNumber`, `asStringArray`, `asNumberArray`, `asProperties`; never trust raw model args.
-- Tool groups:
-  - Manuscript: `read_manuscript`, `search_manuscript`, `set_chapters`
-  - Chapters: `list_chapters`, `read_chapter`, `search_novel`
-  - Project reads: `get_project`, `get_scene`
-  - Entities/relations: `upsert_entity`, `delete_entity`, `upsert_relation`, `delete_relation`
-  - Scenes: `upsert_scene`, `delete_scene`
-  - Completion: `validate_project`, `finish`
-- Entity behavior: `upsert_entity` matches by `id` or `(type, name)` and shallow-merges `properties`; ids use `ent_<slug>` via `uniqueId`. `delete_entity` cascades relation deletion. Relations use `rel_<slug>` ids and validate `from`/`to` exist. `upsert_scene` replaces beats and notes.
-- `finish` is rejected while `validateProject(state)` returns issues. Validation covers: ≥3 chapters, raw text split, unique entity/relation/scene ids, required names/types/properties, relation endpoints, scene chapters existing and covered, valid slugline and beat types, existing location/entity references.
-- Full schema is in `docs/screenplay-schema.md` and `src/types/screenplay.ts`.
-
-### Responses API world
-
-- `src/server/responses-world.ts` converts `agent-loop-dsl` messages to Responses API input:
-  - user/assistant text → message items
-  - tool calls → `function_call`
-  - tool results → `function_call_output`
-  - tool declarations → Responses `{ type: "function", name, description, parameters }`
-- Parses Responses `output` items (`message` with `output_text`/`refusal`, and `function_call`) into `AssistantMessage` with `toolCall` parts.
-- Errors: non-2xx, invalid JSON, refusals, empty output throw `GenerationError` (typically 502). Tool handler exceptions become `toolResult` with `isError: true`.
-- Unknown/other errors from the agent run are wrapped as `GenerationError(..., 502)` in `src/server/generate.ts`.
+1. `app/page.tsx` mounts `src/components/workspace.tsx`. It owns the document, original, selection and unsaved text. `src/features/workspace/storage.ts` stores changed snapshot fields in IndexedDB. Keep requests and storage free of duplicate novel text.
+2. `src/lib/manuscript.ts` indexes clear headings and normalizes Gutenberg and Markdown input. `mapper.ts` sends either indexed chapters or raw text. Unstructured manuscripts use `read_manuscript`, `search_manuscript` and `set_chapters`.
+3. `src/features/workspace/agent.ts` posts via `src/lib/http.ts` to `app/api/generate/route.ts`. The route supports SSE events and a JSON response. Pass abort signals through to the model and preserve partial progress on stop.
+4. `src/server/generate.ts` delegates to `screenplay-agent.ts`. Ask mode exposes read-only tools. Edit mode runs project tools and validates references at `finish`. `draft-chapters.ts` splits indexed work into passages and streams chapter changes. Resume skips covered and explicitly deferred chapters. A targeted retry can revisit a deferred chapter.
+5. `agent-session.ts` runs `agent-loop-dsl` over `responses-world.ts`. Use the Responses API only. `subjects.ts` normalizes entity identity and `evidence.ts` checks quotes against the source. Preserve explicit nulls separately from omitted fields, including freeform properties and chapter reviews.
+6. `src/lib/formats.ts` converts between `ScreenplayDocument` and TOML. Only files declaring `null_encoding` use the escaped `@null` convention. Keep the last valid document when editing invalid text and block export until fixed.
 
 ## Key Directories
 
-- `app/`: Next.js App Router root layout/page, global Tailwind/Appica stylesheet, and `app/api/generate/route.ts`.
-- `src/components/`: UI components — `workspace.tsx` (state/handlers), `novel-panel.tsx` (source/import/generate), `result-panel.tsx` (actions/tabs/running state), `structured-editor.tsx` (scene/entity/relation editors, properties editor).
-- `src/server/`: server-only logic — `screenplay-agent.ts` (agent state/tools/loop), `responses-world.ts` (Responses API adapter), `generate.ts` (document assembly), `errors.ts` (`GenerationError`).
-- `src/features/workspace/`: form model (`form.ts`: presets, defaults, clone/normalize, `parseNotes`) and request mapping (`mapper.ts`).
-- `src/lib/`: browser utilities — `http.ts` (`generateScreenplay` fetch), `formats.ts` (JSON↔TOML), `download.ts` (blob download), `format.ts` (`getErrorMessage`).
-- `src/types/`: API types (`api.ts`) and screenplay schema types (`screenplay.ts`).
-- `test/`: sample Chinese novels for manual/TXT import testing (`fog-harbor-echo.md`, `da-feng-da-geng-ren.md`). Not an automated test suite.
-- `docs/`: `screenplay-schema.md`, `competition-brief.md`, `frontend-visual-direction.md`, `README.md`.
-- `app/globals.css`: Tailwind v4 + Appica stylesheet/tokens/fonts.
+- `app/` contains the shell, CSS and Node route. `src/components/` contains the reader, shared assistant panel, screenplay editor and story graph.
+- `src/features/workspace/` owns client state and request mapping. `src/server/` is server-only. `src/lib/` contains shared utilities. `src/types/` defines API events and document shapes.
+- `docs/` records the brief, schema and interaction design. `test/` contains novel fixtures.
 
 ## Development Commands
 
@@ -128,42 +71,13 @@ The app expects a Responses API-compatible endpoint. `OPENAI_BASE_URL` is the ba
 - Prefer v4 variants (`*:`, `**:`, `data-*:`, `not-*:`) over arbitrary selectors. Never put `:has()` on `html`, `:root`, or `body`.
 - Do not hand-roll a component that Appica UI already provides. Check https://appica.dev/ui/react/llms.txt; docs pages are markdown by appending `.md` (e.g. `https://appica.dev/ui/components/react/tabs.md`).
 - Put `className` overrides on the wrapper, not on the element passed to `render`. Links styled as buttons use `buttonVariants(...)`.
-- Existing Appica components in use: `alert`, `background-pattern`, `button`, `card`, `collapsible`, `field`, `input`, `scroll-area`, `select`, `separator`, `spinner`, `tabs`, `textarea`, `ThemeProvider`.
-- Layout/theme: `app/layout.tsx` uses self-hosted `Geist Variable` + `JetBrains Mono Variable` via `@fontsource-variable/*`, sets CSS tokens in `app/globals.css`, and wraps children in `ThemeProvider defaultTheme="light" enableSystem={false}`. The workspace shell uses a dotted `BackgroundPattern`, solid-framed `Card`s, and `Tabs variant="pill"`.
-
-### UI state patterns
-
-- `workspace.tsx` is the single owner of draft/document/TOML state. Structured edits call `onChange(next)` → `screenplayToToml(next)` updates `tomlText`; TOML edits parse to `screenplay`, keeping the last valid document when parse fails.
-- `originalToml` is the reset baseline returned from the agent; `恢复初稿` restores it. `继续修改` sends current `screenplay` as `project` plus `instruction`.
-- TXT import sets `draft.rawText` and keeps chapters ignored by `mapper.ts`; clearing raw text restores manual chapter mode.
-- `structured-editor.tsx` uses immutable updates; entity deletion also removes relations referencing the entity. Properties are edited as text rows; scene slugs reference entity ids, beat dialogue references `entity_id`.
-- No database or server persistence; all persistence is `localStorage` key `scriptforge:workspace:v3`.
-
-### Testing / verification pattern
-
-- For manual agent testing, point `OPENAI_BASE_URL`, `OPENAI_MODEL`, and `OPENAI_API_KEY` at a Responses API-compatible endpoint, run `npm run start`, then exercise `/api/generate` with `Accept: text/event-stream`:
-  ```bash
-  curl -N -X POST http://127.0.0.1:3000/api/generate \
-    -H 'Content-Type: application/json' -H 'Accept: text/event-stream' \
-    --data @payload.json
-  ```
-  Verify the raw TXT flow includes `read_manuscript`/`search_manuscript`/`set_chapters` and ends with a successful `finish` before `done`.
-- Note for TS/deep imports: `serverExternalPackages` in `next.config.ts` keeps `quickjs-wasi` and `@earendil-works/pi-*` external; `transpilePackages` includes `agent-loop-dsl`.
+- `src/components/providers.tsx` follows system theme by default. `AgentPanel` is the bottom composer on desktop and mobile. `direct-edit.tsx` targets the current selection. Preserve the conversation across view changes, and clear stale selections when navigating.
 
 ## Important Files
 
-- `app/layout.tsx`, `app/page.tsx`, `app/globals.css`: shell, fonts, theme, styles.
-- `app/api/generate/route.ts`: request validation and status mapping.
-- `src/server/screenplay-agent.ts`: agent prompt, state, tools, validation, loop.
-- `src/server/responses-world.ts`: Responses API request/response adapter and tool result shapes.
-- `src/server/generate.ts`, `src/server/errors.ts`: document assembly and error type.
-- `src/types/screenplay.ts`, `src/types/api.ts`: contract; keep in sync with `docs/screenplay-schema.md`.
-- `src/lib/formats.ts`: JSON↔TOML boundary; checks `entities`, `relations`, `scenes` arrays.
-- `src/components/workspace.tsx`: all UI state, persistence, generate/continue/import/export handlers.
-- `src/components/structured-editor.tsx`: scene/entity/relation editing and property rows.
-- `src/features/workspace/form.ts`, `mapper.ts`: samples, defaults, request mapping.
-- `next.config.ts`, `tsconfig.json`, `postcss.config.mjs`, `.env.local.example`: build/runtime settings.
-- `AGENTS.md`: this guide + Appica UI rules.
+- `src/types/api.ts`, `src/types/screenplay.ts` and `docs/screenplay-schema.md` define the streaming and persistence contracts.
+- `src/components/book-reader.tsx`, `script-studio.tsx`, `story-graph.tsx` and `agent-panel.tsx` provide the main editing surfaces.
+- `next.config.ts`, `tsconfig.json`, `postcss.config.mjs`, `.env.local.example` configure runtime, compilation, CSS and model access.
 
 ## Runtime/Tooling Preferences
 
@@ -178,12 +92,9 @@ The app expects a Responses API-compatible endpoint. `OPENAI_BASE_URL` is the ba
 ## Testing & QA
 
 - There is currently **no automated test framework** and no `test`, `lint`, `typecheck`, or `format` npm script. `test/` holds sample novels (`fog-harbor-echo.md`, `da-feng-da-geng-ren.md`), not tests.
-- Static QA is `npm run build` (Turbopack + TypeScript check); `npx tsc --noEmit -p tsconfig.json` is the direct typecheck.
-- When changing app behavior, verify with:
-  - `npm run build`
-  - manual UI flow in browser: load a preset or import TXT, generate, edit structured fields/TOML, import/export, continue with a follow-up instruction, refresh to confirm localStorage restore
-- For any schema/agent change, exercise validation issues intentionally (missing chapter split, bad relation target, missing entity reference, invalid scene chapter) and ensure `finish` remains blocked until resolved.
-- No coverage expectations exist. If adding tests, deterministic unit tests for `formats.ts`, `mapper.ts`, request validation, `validateProject`, and Responses API input/output conversion are the highest-value gaps; keep realistic novel fixtures in `test/`.
+- Use `npx tsc --noEmit -p tsconfig.json` for static checks. The [Appica React skill](https://appica.dev/ui/docs/react/skill.md) supplies a standalone `scripts/check.mjs` for checking `src/ app/`. Verify interactions in `npm run dev`.
+- Exercise `test/fog-harbor-echo.md` or `test/da-feng-da-geng-ren.md`, read-only questions, a targeted adaptation, stop/resume, manual edits, undo and IndexedDB reload. Check small screens and full-window drop.
+- Check unresolved chapters separately from completed and untouched chapters, invalid references, and TOML round trips of both null and literal `@null`. No coverage threshold is configured.
 - PR template (`.github/pull_request_template.md`) requires `## Summary`, `## Why`, and `## Test` (how verified).
 
 <!-- BEGIN:nextjs-agent-rules -->

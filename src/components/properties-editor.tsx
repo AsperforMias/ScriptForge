@@ -2,21 +2,26 @@
 
 import { Button } from "@appica/ui-react/button";
 import { Input } from "@appica/ui-react/input";
-import { Plus, Trash } from "@appica/icons-react";
+import { CircleDashed, Plus, Trash } from "@appica/icons-react";
 import { nextPropertyKey, parsePropertyInput, propertyText } from "../lib/screenplay-helpers";
 import type { Properties } from "../types/screenplay";
+import type { AgentTarget } from "../types/api";
+import { DirectEdit, useDirection } from "./direct-edit";
 
 interface PropertiesEditorProps {
   properties: Properties;
   onChange: (next: Properties) => void;
   title?: string;
+  owner: AgentTarget;
 }
 
 export function PropertiesEditor({
   properties,
   onChange,
   title = "属性",
+  owner,
 }: PropertiesEditorProps) {
+  const { target, running } = useDirection();
   const entries = Object.entries(properties);
 
   function renameKey(oldKey: string, newKey: string) {
@@ -66,7 +71,8 @@ export function PropertiesEditor({
       ) : (
         <div className="space-y-1.5">
           {entries.map(([key, value]) => (
-            <div className="group grid grid-cols-[minmax(0,0.42fr)_minmax(0,0.58fr)_auto] items-center gap-1.5" key={key}>
+            <div data-working={running && target?.id === owner.id && target?.property === key || undefined}
+              className="group grid grid-cols-[minmax(0,0.42fr)_minmax(0,0.58fr)_auto_auto_auto] items-center gap-1 rounded-lg" key={key}>
               <Input
                 aria-label="属性名"
                 className="font-mono text-xs"
@@ -83,9 +89,14 @@ export function PropertiesEditor({
                 aria-label="属性值"
                 inputSize="sm"
                 onChange={(event) => updateValue(key, event.target.value)}
-                placeholder="属性值"
-                value={propertyText(value)}
+                placeholder={value === null ? "未知" : "属性值"}
+                value={value === null ? "" : propertyText(value)}
               />
+              <DirectEdit compact label={`让助手修改${key}`} target={{ ...owner, property: key, label: `${owner.label} · ${key}`, excerpt: value === null ? "未知" : propertyText(value) }} />
+              <Button aria-label={`将${key}标为未知`} title="标为未知" size="icon-sm" variant="ghost" type="button"
+                aria-pressed={value === null} onClick={() => onChange({ ...properties, [key]: null })}>
+                <CircleDashed />
+              </Button>
               <Button
                 aria-label={`删除属性 ${key}`}
                 className="text-foreground-muted opacity-60 transition-opacity group-hover:opacity-100 hover:bg-error-soft hover:text-error-emphasis"

@@ -5,6 +5,7 @@ import type {
   Properties,
   ScreenplayDocument,
   ScreenplayEntity,
+  ScreenplayScene,
 } from "../types/screenplay";
 
 export const BEAT_TYPES: BeatType[] = ["action", "dialogue", "transition", "note"];
@@ -94,6 +95,7 @@ export function propertyText(value: JsonValue): string {
 
 export function parsePropertyInput(raw: string): JsonValue {
   const trimmed = raw.trim();
+  if (trimmed === "null") return null;
   if (trimmed === "true") return true;
   if (trimmed === "false") return false;
   if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
@@ -111,6 +113,33 @@ export function nextPropertyKey(properties: Properties): string {
   return `prop_${index}`;
 }
 
+// Workers can finish out of order. Insert new scenes without reordering the writer's existing scenes.
+export function insertDraftScenes(existing: ScreenplayScene[], incoming: ScreenplayScene[]) {
+  for (const scene of incoming) {
+    const index = scene.source_chapters[0];
+    let at = existing.length;
+    while (at > 0 && existing[at - 1].source_chapters[0] > index) at--;
+    existing.splice(at, 0, scene);
+  }
+}
+
+export function withoutEntity(project: Pick<ScreenplayDocument, "entities" | "relations" | "scenes">, id: string) {
+  return {
+    entities: project.entities.filter(e => e.id !== id),
+    relations: project.relations.filter(r => r.from !== id && r.to !== id),
+    scenes: project.scenes.map(scene => {
+      const location = scene.slugline.location_id === id;
+      const speaker = scene.beats.some(beat => beat.entity_id === id);
+      if (!location && !speaker) return scene;
+      return {
+        ...scene,
+        slugline: location ? { ...scene.slugline, location_id: null } : scene.slugline,
+        beats: speaker ? scene.beats.map(beat => beat.entity_id === id ? { ...beat, entity_id: null } : beat) : scene.beats,
+      };
+    }),
+  };
+}
+
 export function getEntityAppearingScenes(screenplay: ScreenplayDocument, entityId: string) {
   return screenplay.scenes.filter(
     (scene) =>
@@ -123,7 +152,7 @@ export function getEntityRelations(screenplay: ScreenplayDocument, entityId: str
   return screenplay.relations.filter((rel) => rel.from === entityId || rel.to === entityId);
 }
 
-export function getEntityLabel(entities: ScreenplayEntity[], entityId?: string): string {
+export function getEntityLabel(entities: ScreenplayEntity[], entityId?: string | null): string {
   if (!entityId) return "";
   const found = entities.find((item) => item.id === entityId);
   return found ? found.name || found.id : entityId;

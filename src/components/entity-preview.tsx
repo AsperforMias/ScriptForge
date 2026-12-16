@@ -44,9 +44,9 @@ export function EntityPreview({
   return (
     <PreviewCard>
       <PreviewCardTrigger
+        className={`inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left transition-colors hover:bg-background-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${className}`}
         render={
           <button
-            className={`inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left transition-colors hover:bg-background-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${className}`}
             onClick={(event) => {
               event.stopPropagation();
               onInspectEntity?.(entity.id);
@@ -85,7 +85,7 @@ export function EntityPreview({
               {props.map(([key, value]) => (
                 <div className="flex items-baseline justify-between gap-3" key={key}>
                   <span className="shrink-0 font-mono text-foreground-muted">{key}</span>
-                  <span className="truncate text-right text-foreground">{propertyText(value)}</span>
+                  <span className="truncate text-right text-foreground">{value === null ? "未知" : propertyText(value)}</span>
                 </div>
               ))}
             </div>

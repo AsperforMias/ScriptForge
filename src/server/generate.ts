@@ -17,6 +17,8 @@ export async function generateScreenplay(
     return {
       screenplay: buildScreenplayDocument(req, result),
       agent: result.trace,
+      replacement: result.replacement,
+      readOnly: result.readOnly,
     };
   } catch (error) {
     if (error instanceof GenerationError) {

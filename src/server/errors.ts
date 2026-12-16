@@ -6,3 +6,5 @@ export class GenerationError extends Error {
     this.status = status;
   }
 }
+
+export class InterruptedResponse extends GenerationError {}
