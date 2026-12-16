@@ -87,7 +87,7 @@ export function IntakeStage({
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col items-center px-4 py-6 sm:py-9">
+    <div className="flex min-h-0 w-full flex-1 flex-col items-center overflow-y-auto px-4 py-6 sm:py-9">
       <div className="flex w-full max-w-3xl flex-col items-center gap-5">
         {/* Quiet Hero */}
         <div className="flex flex-col items-center gap-3 text-center">

@@ -197,7 +197,7 @@ export function ResultPanel({
 
   // 2. Active Studio Canvas
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-y-auto">
       {activeTab === "script" ? (
         <ScriptStudio
           onChange={onScreenplayChange}
