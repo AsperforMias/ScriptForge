@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { generateScreenplay } from "@/server/generate";
+import { GenerationError, generateScreenplay } from "@/server/generate";
 import type { GenerateRequest } from "@/types/api";
 
 export const runtime = "nodejs";
@@ -22,12 +22,21 @@ function readRequest(body: unknown): GenerateRequest {
 }
 
 export async function POST(request: Request) {
+  let req: GenerateRequest;
   try {
-    const req = readRequest(await request.json());
+    req = readRequest(await request.json());
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "请求体无效";
+    return NextResponse.json({ error: message }, { status: 400 });
+  }
+
+  try {
     const result = await generateScreenplay(req);
     return NextResponse.json(result);
   } catch (error) {
+    const status = error instanceof GenerationError ? error.status : 500;
     const message = error instanceof Error ? error.message : "生成失败";
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error("generate failed", error);
+    return NextResponse.json({ error: message }, { status });
   }
 }

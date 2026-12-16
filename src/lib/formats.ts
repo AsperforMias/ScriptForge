@@ -6,5 +6,13 @@ export function screenplayToToml(screenplay: ScreenplayDocument) {
 }
 
 export function tomlToScreenplay(tomlText: string) {
-  return parse(tomlText) as unknown as ScreenplayDocument;
+  const parsed = parse(tomlText) as Partial<ScreenplayDocument>;
+  if (!Array.isArray(parsed.characters) || !Array.isArray(parsed.locations) || !Array.isArray(parsed.scenes)) {
+    throw new Error("TOML 需要包含 characters、locations、scenes");
+  }
+  return parsed as ScreenplayDocument;
+}
+
+export function screenplayToJson(screenplay: ScreenplayDocument) {
+  return JSON.stringify(screenplay, null, 2);
 }

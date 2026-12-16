@@ -1,15 +1,11 @@
 ## Summary
-- What single feature or change does this PR deliver?
+
+- What changed?
 
 ## Why
-- Why is this change needed for the 72h MVP or judging outcome?
 
-## Implementation
-- Core design or technical approach.
+- Why is this change needed?
 
 ## Test
-- How to verify this PR locally.
 
-## Notes
-- Dependency changes, reused code, or known limitations.
-
+- How was it verified?

@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { FormProvider, useForm } from "react-hook-form";
+import { FormProvider, useForm, useWatch } from "react-hook-form";
 import { ChapterList } from "./input/chapter-list";
 import { SourceForm } from "./input/source-form";
 import { ExportActions } from "./result/export-actions";
@@ -11,6 +11,7 @@ import { mapDraftToGenerateRequest } from "../features/workspace/mapper";
 import {
   cloneWorkspaceFormValues,
   defaultWorkspaceFormValues,
+  findMatchingWorkspaceSamplePresetId,
   type WorkspaceFormValues,
   type WorkspaceSamplePresetId,
   workspaceSamplePresets,
@@ -18,7 +19,7 @@ import {
 } from "../features/workspace/form";
 import { downloadTextFile } from "../lib/download";
 import { getErrorMessage } from "../lib/format";
-import { screenplayToToml } from "../lib/formats";
+import { screenplayToJson, screenplayToToml, tomlToScreenplay } from "../lib/formats";
 import { generateScreenplay } from "../lib/http";
 import type { ScreenplayDocument } from "../types/screenplay";
 
@@ -34,12 +35,14 @@ function hasAtLeastThreeCompleteChapters(values: WorkspaceFormValues) {
 export function Workspace() {
   const initialFormValues = cloneWorkspaceFormValues(defaultWorkspaceFormValues);
   const form = useForm<WorkspaceFormValues>({ defaultValues: initialFormValues });
-  const [activeSamplePresetId, setActiveSamplePresetId] = useState<WorkspaceSamplePresetId | null>(
-    "workplace",
+  const watchedValues = useWatch({ control: form.control, defaultValue: initialFormValues });
+  const activeSamplePresetId = findMatchingWorkspaceSamplePresetId(
+    watchedValues as WorkspaceFormValues,
   );
   const [screenplay, setScreenplay] = useState<ScreenplayDocument | null>(null);
   const [originalTomlText, setOriginalTomlText] = useState("");
   const [editedTomlText, setEditedTomlText] = useState("");
+  const [tomlError, setTomlError] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
   const [formError, setFormError] = useState("");
   const [resultError, setResultError] = useState("");
@@ -74,6 +77,7 @@ export function Workspace() {
       setScreenplay(response.screenplay);
       setOriginalTomlText(tomlText);
       setEditedTomlText(tomlText);
+      setTomlError("");
       setResultNotice({
         tone: "success",
         title: "已生成剧本初稿",
@@ -103,18 +107,37 @@ export function Workspace() {
   function handleLoadSample(presetId: WorkspaceSamplePresetId) {
     const preset = workspaceSamplePresets.find((item) => item.id === presetId);
     form.reset(cloneWorkspaceFormValues(preset?.values ?? defaultWorkspaceFormValues));
-    setActiveSamplePresetId(presetId);
     setFormError("");
   }
 
   function handleResetToBlank() {
     form.reset(cloneWorkspaceFormValues(blankWorkspaceFormValues));
-    setActiveSamplePresetId(null);
     setFormError("");
+  }
+
+  function handleTomlChange(nextValue: string) {
+    setEditedTomlText(nextValue);
+    if (!nextValue.trim()) {
+      setTomlError("");
+      setScreenplay(null);
+      return;
+    }
+    try {
+      setScreenplay(tomlToScreenplay(nextValue));
+      setTomlError("");
+    } catch (error) {
+      setTomlError(getErrorMessage(error));
+    }
   }
 
   function handleResetToml() {
     setEditedTomlText(originalTomlText);
+    setTomlError("");
+    try {
+      setScreenplay(tomlToScreenplay(originalTomlText));
+    } catch {
+      setScreenplay(null);
+    }
     setResultNotice({
       tone: "info",
       title: "已恢复生成初稿",
@@ -126,13 +149,40 @@ export function Workspace() {
     if (!editedTomlText.trim()) {
       return;
     }
-
+    try {
+      tomlToScreenplay(editedTomlText);
+    } catch (error) {
+      setResultNotice({
+        tone: "error",
+        title: "TOML 导出失败",
+        description: `当前 TOML 无法解析：${getErrorMessage(error)}`,
+      });
+      return;
+    }
     downloadTextFile("screenplay.toml", editedTomlText);
     setResultNotice({
       tone: "success",
       title: "已导出当前 TOML",
       description: hasEditedChanges ? "本次导出包含你在页面中的本地修改。" : "本次导出与生成初稿一致。",
     });
+  }
+
+  function handleExportJson() {
+    try {
+      const document = tomlToScreenplay(editedTomlText);
+      downloadTextFile("screenplay.json", screenplayToJson(document), "application/json");
+      setResultNotice({
+        tone: "success",
+        title: "已导出当前 JSON",
+        description: hasEditedChanges ? "本次导出基于你当前的 TOML 修改。" : "本次导出与生成初稿一致。",
+      });
+    } catch (error) {
+      setResultNotice({
+        tone: "error",
+        title: "JSON 导出失败",
+        description: `当前 TOML 无法解析：${getErrorMessage(error)}`,
+      });
+    }
   }
 
   async function handleCopyCurrentToml() {
@@ -225,6 +275,7 @@ export function Workspace() {
             hasEditedChanges={hasEditedChanges}
             notice={resultNotice}
             onCopyCurrent={handleCopyCurrentToml}
+            onDownloadJson={handleExportJson}
             onDownloadToml={handleExportToml}
             onReset={handleResetToml}
           />
@@ -232,8 +283,9 @@ export function Workspace() {
             errorMessage={resultError}
             hasEditedChanges={hasEditedChanges}
             isLoading={isGenerating}
-            onChange={setEditedTomlText}
+            onChange={handleTomlChange}
             originalTomlText={originalTomlText}
+            parseError={tomlError}
             tomlText={editedTomlText}
           />
           <ScreenplaySummary

@@ -8,6 +8,7 @@ interface ExportActionsProps {
     description: string;
   } | null;
   onCopyCurrent: () => void;
+  onDownloadJson: () => void;
   onDownloadToml: () => void;
   onReset: () => void;
 }
@@ -18,6 +19,7 @@ export function ExportActions({
   hasEditedChanges,
   notice,
   onCopyCurrent,
+  onDownloadJson,
   onDownloadToml,
   onReset,
 }: ExportActionsProps) {
@@ -42,6 +44,9 @@ export function ExportActions({
         </button>
         <button className="secondary-button" disabled={!canExport} onClick={onCopyCurrent} type="button">
           复制当前 TOML
+        </button>
+        <button className="secondary-button" disabled={!canExport} onClick={onDownloadJson} type="button">
+          导出 JSON
         </button>
         <button className="primary-button" disabled={!canExport} onClick={onDownloadToml} type="button">
           导出 TOML

@@ -3,6 +3,7 @@ interface TomlEditorProps {
   hasEditedChanges?: boolean;
   isLoading?: boolean;
   originalTomlText?: string;
+  parseError?: string;
   onChange: (nextValue: string) => void;
   tomlText: string;
 }
@@ -13,6 +14,7 @@ export function TomlEditor({
   isLoading,
   hasEditedChanges,
   originalTomlText,
+  parseError,
   errorMessage,
 }: TomlEditorProps) {
   const hasToml = tomlText.trim().length > 0;
@@ -47,6 +49,7 @@ export function TomlEditor({
           {originalTomlText ? <span>初稿字符 {originalTomlText.length}</span> : null}
         </div>
       ) : null}
+      {parseError ? <p className="inline-error">TOML 解析失败：{parseError}</p> : null}
       {!hasToml ? (
         <div className={`editor-state editor-state--${stateCopy.tone} editor-state--scroll`}>
           <strong>{stateCopy.title}</strong>
