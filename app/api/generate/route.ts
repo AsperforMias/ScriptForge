@@ -9,9 +9,13 @@ function readRequest(body: unknown): GenerateRequest {
     throw new Error("请求体必须是 JSON 对象");
   }
   const req = body as GenerateRequest;
-  if (!req.source || !req.source.title?.trim() || !req.adaptation?.style?.trim()) {
-    throw new Error("作品标题和改编风格不能为空");
+  if (!req.source || !req.adaptation) {
+    throw new Error("缺少 source 或 adaptation");
   }
+  req.source.title = req.source.title?.trim() || "未命名作品";
+  req.adaptation.style = req.adaptation.style?.trim() || "标准剧本";
+  req.adaptation.audience = req.adaptation.audience?.trim() || "";
+  req.adaptation.notes = Array.isArray(req.adaptation.notes) ? req.adaptation.notes : [];
   const hasRawText = typeof req.source.raw_text === "string" && req.source.raw_text.trim().length > 0;
   const chapters = Array.isArray(req.source.chapters) ? req.source.chapters : [];
   req.source.chapters = chapters;

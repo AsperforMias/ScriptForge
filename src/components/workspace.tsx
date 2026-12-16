@@ -346,7 +346,9 @@ export function Workspace() {
       if (controller.signal.aborted) {
         notify("已停止运行", "当前已生成的进度已保留", "info");
       } else {
-        notify("生成失败", getErrorMessage(error), "error");
+        const message = getErrorMessage(error);
+        if (!screenplay) setFormError(message);
+        notify("生成失败", message, "error");
       }
     } finally {
       if (abortRef.current === controller) {

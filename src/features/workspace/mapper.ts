@@ -6,8 +6,8 @@ export function mapDraftToGenerateRequest(draft: WorkspaceFormValues): GenerateR
   const rawText = draft.rawText?.trim() ?? "";
   return {
     source: {
-      title: draft.title,
-      author: draft.author,
+      title: draft.title.trim() || "未命名作品",
+      author: draft.author.trim(),
       chapters: rawText
         ? []
         : draft.chapters.map((chapter, index) => ({
@@ -18,8 +18,8 @@ export function mapDraftToGenerateRequest(draft: WorkspaceFormValues): GenerateR
       ...(rawText ? { raw_text: rawText } : {}),
     },
     adaptation: {
-      style: draft.style,
-      audience: draft.audience,
+      style: draft.style.trim() || "标准剧本",
+      audience: draft.audience.trim(),
       notes: parseNotes(draft.notesText),
     },
   };
