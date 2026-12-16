@@ -9,10 +9,7 @@ import { Input } from "@appica/ui-react/input";
 import { Spinner } from "@appica/ui-react/spinner";
 import { Textarea } from "@appica/ui-react/textarea";
 import { Send2 } from "@appica/icons-react";
-import type {
-  WorkspaceFormValues,
-  WorkspaceSamplePresetId,
-} from "../features/workspace/form";
+import type { WorkspaceFormValues } from "../features/workspace/form";
 import type { TouchedTarget } from "../types/api";
 import type { ScreenplayDocument } from "../types/screenplay";
 import { IntakeStage } from "./intake-stage";
@@ -32,10 +29,8 @@ export interface ActivityEntry {
 
 interface ResultPanelProps {
   draft: WorkspaceFormValues;
-  activePresetId: WorkspaceSamplePresetId | null;
   formError: string;
   onDraftChange: (next: WorkspaceFormValues) => void;
-  onSelectPreset: (presetId: WorkspaceSamplePresetId) => void;
   onImportTxt: (file: File) => void;
   onClearRawText: () => void;
   onImportScript: () => void;
@@ -71,10 +66,8 @@ function formatElapsed(seconds: number): string {
 
 export function ResultPanel({
   draft,
-  activePresetId,
   formError,
   onDraftChange,
-  onSelectPreset,
   onImportTxt,
   onClearRawText,
   onImportScript,
@@ -182,7 +175,6 @@ export function ResultPanel({
 
     return (
       <IntakeStage
-        activePresetId={activePresetId}
         draft={draft}
         error={formError}
         onClearRawText={onClearRawText}
@@ -190,7 +182,6 @@ export function ResultPanel({
         onGenerate={onGenerate}
         onImportScript={onImportScript}
         onImportTxt={onImportTxt}
-        onSelectPreset={onSelectPreset}
       />
     );
   }

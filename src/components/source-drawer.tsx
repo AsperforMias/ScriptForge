@@ -16,46 +16,22 @@ import {
   DrawerHeader,
   DrawerTitle,
 } from "@appica/ui-react/drawer";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@appica/ui-react/dropdown-menu";
 import { Field, FieldLabel } from "@appica/ui-react/field";
 import { Input } from "@appica/ui-react/input";
 import { ScrollArea } from "@appica/ui-react/scroll-area";
 import { Separator } from "@appica/ui-react/separator";
 import { Textarea } from "@appica/ui-react/textarea";
-import {
-  ArrowDown,
-  ArrowUp,
-  ChevronDown,
-  ChevronRight,
-  PlayerPlay,
-  Plus,
-  Sparkles,
-  Trash,
-  Upload,
-} from "@appica/icons-react";
-import {
-  createEmptyChapterDraft,
-  type WorkspaceFormValues,
-  type WorkspaceSamplePresetId,
-  workspaceSamplePresets,
-} from "../features/workspace/form";
+import { ChevronRight, PlayerPlay, Plus, Upload } from "@appica/icons-react";
+import type { WorkspaceFormValues } from "../features/workspace/form";
 import type { SourceChapter } from "../types/screenplay";
 
 interface SourceDrawerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   draft: WorkspaceFormValues;
-  activePresetId: WorkspaceSamplePresetId | null;
   splitChapters?: SourceChapter[];
   isRunning: boolean;
   onDraftChange: (next: WorkspaceFormValues) => void;
-  onLoadPreset: (presetId: WorkspaceSamplePresetId) => void;
   onResetBlank: () => void;
   onImportTxt: (file: File) => void;
   onClearRawText: () => void;
@@ -66,55 +42,20 @@ export function SourceDrawer({
   open,
   onOpenChange,
   draft,
-  activePresetId,
   splitChapters = [],
   isRunning,
   onDraftChange,
-  onLoadPreset,
   onResetBlank,
   onImportTxt,
   onClearRawText,
   onRegenerate,
 }: SourceDrawerProps) {
   const txtInputRef = useRef<HTMLInputElement>(null);
+  const rawText = draft.rawText ?? "";
 
   function updateField<K extends keyof WorkspaceFormValues>(key: K, value: WorkspaceFormValues[K]) {
     onDraftChange({ ...draft, [key]: value });
   }
-
-  function updateChapter(index: number, patch: Partial<WorkspaceFormValues["chapters"][number]>) {
-    onDraftChange({
-      ...draft,
-      chapters: draft.chapters.map((chapter, i) => (i === index ? { ...chapter, ...patch } : chapter)),
-    });
-  }
-
-  function moveChapter(index: number, direction: -1 | 1) {
-    const target = index + direction;
-    if (target < 0 || target >= draft.chapters.length) return;
-    const chapters = [...draft.chapters];
-    [chapters[index], chapters[target]] = [chapters[target], chapters[index]];
-    onDraftChange({ ...draft, chapters });
-  }
-
-  function removeChapter(index: number) {
-    if (draft.chapters.length <= 3) return;
-    onDraftChange({
-      ...draft,
-      chapters: draft.chapters
-        .filter((_, i) => i !== index)
-        .map((chapter, i) => ({ ...chapter, title: chapter.title || `第${i + 1}章` })),
-    });
-  }
-
-  function addChapter() {
-    onDraftChange({
-      ...draft,
-      chapters: [...draft.chapters, createEmptyChapterDraft(draft.chapters.length + 1)],
-    });
-  }
-
-  const activePreset = workspaceSamplePresets.find((item) => item.id === activePresetId);
 
   return (
     <Drawer onOpenChange={onOpenChange} open={open} side="left">
@@ -123,28 +64,16 @@ export function SourceDrawer({
           <div className="flex items-center justify-between gap-2 pe-8">
             <DrawerTitle>原著素材</DrawerTitle>
             <div className="flex items-center gap-1">
-              <DropdownMenu>
-                <DropdownMenuTrigger
-                  render={
-                    <Button disabled={isRunning} size="sm" type="button" variant="outline" />
-                  }
-                >
-                  <Sparkles data-icon="start" />
-                  <span>{activePreset ? activePreset.label : "示例"}</span>
-                  <ChevronDown data-icon="end" />
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  {workspaceSamplePresets.map((preset) => (
-                    <DropdownMenuItem key={preset.id} onClick={() => onLoadPreset(preset.id)}>
-                      <span className="flex-1">{preset.values.title}</span>
-                      <span className="ms-3 text-xs text-foreground-muted">{preset.label}</span>
-                    </DropdownMenuItem>
-                  ))}
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={onResetBlank}>空白草稿</DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-
+              <Button
+                disabled={isRunning}
+                onClick={onResetBlank}
+                size="sm"
+                type="button"
+                variant="outline"
+              >
+                <Plus data-icon="start" />
+                空白
+              </Button>
               <Button
                 disabled={isRunning}
                 onClick={() => txtInputRef.current?.click()}
@@ -234,12 +163,12 @@ export function SourceDrawer({
 
               <Separator />
 
-              {draft.rawText?.trim() ? (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-foreground-muted">
-                      全文 · {draft.rawText.length.toLocaleString()} 字
-                    </span>
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-foreground-muted">
+                    原文全文{rawText.trim() ? ` · ${rawText.length.toLocaleString()} 字` : ""}
+                  </span>
+                  {rawText.trim() ? (
                     <Button
                       disabled={isRunning}
                       onClick={onClearRawText}
@@ -247,125 +176,28 @@ export function SourceDrawer({
                       type="button"
                       variant="ghost"
                     >
-                      清除
+                      清空
                     </Button>
-                  </div>
-                  {splitChapters.length > 0 ? (
-                    <div className="flex flex-wrap gap-1">
-                      {splitChapters.map((chapter) => (
-                        <Chip key={chapter.index} size="sm" variant="soft">
-                          {String(chapter.index).padStart(2, "0")} {chapter.title}
-                        </Chip>
-                      ))}
-                    </div>
                   ) : null}
-                  <Textarea
-                    className="min-h-[360px] font-mono text-xs leading-6"
-                    inputSize="sm"
-                    onChange={(event) => updateField("rawText", event.target.value)}
-                    rows={18}
-                    value={draft.rawText}
-                  />
                 </div>
-              ) : (
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium text-foreground-muted">
-                      章节 · {draft.chapters.length}
-                    </span>
-                    <Button
-                      disabled={isRunning}
-                      onClick={addChapter}
-                      size="sm"
-                      type="button"
-                      variant="ghost"
-                    >
-                      <Plus data-icon="start" />
-                      添加
-                    </Button>
-                  </div>
-                  <div className="space-y-1.5">
-                    {draft.chapters.map((chapter, index) => (
-                      <Collapsible
-                        className="rounded-xl border border-border bg-background-subtle"
-                        defaultOpen={index === 0}
-                        key={index}
-                      >
-                        <CollapsibleTrigger className="group flex w-full items-center justify-between gap-2 px-3 py-2 text-left">
-                          <span className="flex min-w-0 items-center gap-2">
-                            <ChevronRight className="size-3.5 shrink-0 text-foreground-muted transition-transform group-data-panel-open:rotate-90 motion-reduce:transition-none" />
-                            <span className="font-mono text-xs text-foreground-muted">
-                              {String(index + 1).padStart(2, "0")}
-                            </span>
-                            <span className="truncate text-sm font-medium text-foreground">
-                              {chapter.title || `第${index + 1}章`}
-                            </span>
-                          </span>
-                          <span className="shrink-0 font-mono text-xs text-foreground-muted">
-                            {chapter.content.length}
-                          </span>
-                        </CollapsibleTrigger>
-                        <CollapsibleContent>
-                          <div className="space-y-2.5 border-t border-border-muted bg-background p-3">
-                            <Field>
-                              <FieldLabel>标题</FieldLabel>
-                              <Input
-                                inputSize="sm"
-                                onChange={(event) =>
-                                  updateChapter(index, { title: event.target.value })
-                                }
-                                value={chapter.title}
-                              />
-                            </Field>
-                            <Field>
-                              <FieldLabel>正文</FieldLabel>
-                              <Textarea
-                                className="text-sm leading-6"
-                                inputSize="sm"
-                                onChange={(event) =>
-                                  updateChapter(index, { content: event.target.value })
-                                }
-                                rows={6}
-                                value={chapter.content}
-                              />
-                            </Field>
-                            <div className="flex items-center gap-1">
-                              <Button
-                                disabled={index === 0 || isRunning}
-                                onClick={() => moveChapter(index, -1)}
-                                size="icon-sm"
-                                type="button"
-                                variant="ghost"
-                              >
-                                <ArrowUp />
-                              </Button>
-                              <Button
-                                disabled={index === draft.chapters.length - 1 || isRunning}
-                                onClick={() => moveChapter(index, 1)}
-                                size="icon-sm"
-                                type="button"
-                                variant="ghost"
-                              >
-                                <ArrowDown />
-                              </Button>
-                              <Button
-                                className="ms-auto text-foreground-muted hover:bg-error-soft hover:text-error-emphasis"
-                                disabled={draft.chapters.length <= 3 || isRunning}
-                                onClick={() => removeChapter(index)}
-                                size="icon-sm"
-                                type="button"
-                                variant="ghost"
-                              >
-                                <Trash />
-                              </Button>
-                            </div>
-                          </div>
-                        </CollapsibleContent>
-                      </Collapsible>
+                {splitChapters.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {splitChapters.map((chapter) => (
+                      <Chip key={chapter.index} size="sm" variant="outline">
+                        {String(chapter.index).padStart(2, "0")} {chapter.title}
+                      </Chip>
                     ))}
                   </div>
-                </div>
-              )}
+                ) : null}
+                <Textarea
+                  className="min-h-[360px] font-mono text-xs leading-6"
+                  inputSize="sm"
+                  onChange={(event) => updateField("rawText", event.target.value || undefined)}
+                  placeholder="粘贴小说全文…"
+                  rows={16}
+                  value={rawText}
+                />
+              </div>
             </div>
           </ScrollArea>
         </DrawerBody>
@@ -373,7 +205,7 @@ export function SourceDrawer({
         <DrawerFooter>
           <Button
             className="w-full"
-            disabled={isRunning}
+            disabled={isRunning || !rawText.trim()}
             onClick={() => {
               onOpenChange(false);
               onRegenerate();

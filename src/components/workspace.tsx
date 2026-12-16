@@ -7,11 +7,7 @@ import {
   blankWorkspaceFormValues,
   cloneWorkspaceFormValues,
   createEmptyChapterDraft,
-  defaultWorkspaceFormValues,
-  findMatchingWorkspaceSamplePresetId,
   type WorkspaceFormValues,
-  type WorkspaceSamplePresetId,
-  workspaceSamplePresets,
 } from "../features/workspace/form";
 import { mapDraftToGenerateRequest } from "../features/workspace/mapper";
 import { downloadTextFile } from "../lib/download";
@@ -24,7 +20,7 @@ import { ResultPanel, type ActivityEntry, type StudioTab } from "./result-panel"
 import { SourceDrawer } from "./source-drawer";
 import { StudioHeader } from "./studio-header";
 
-const STORAGE_KEY = "scriptforge:workspace:v3";
+const STORAGE_KEY = "scriptforge:workspace:v5";
 
 interface StoredWorkspace {
   draft: WorkspaceFormValues;
@@ -50,7 +46,7 @@ function loadStoredWorkspace(): StoredWorkspace | null {
     ) {
       return null;
     }
-    const base = cloneWorkspaceFormValues(defaultWorkspaceFormValues);
+    const base = cloneWorkspaceFormValues(blankWorkspaceFormValues);
     const rawDraft = parsed.draft as Partial<WorkspaceFormValues>;
     const rawChapters = Array.isArray(rawDraft.chapters) ? rawDraft.chapters : [];
     return {
@@ -75,14 +71,7 @@ function loadStoredWorkspace(): StoredWorkspace | null {
 }
 
 function hasSourceContent(draft: WorkspaceFormValues) {
-  if (draft.rawText?.trim()) {
-    return true;
-  }
-  return (
-    draft.chapters.filter(
-      (chapter) => chapter.title.trim().length > 0 && chapter.content.trim().length > 0,
-    ).length >= 3
-  );
+  return Boolean(draft.rawText?.trim());
 }
 
 function formatNow(): string {
@@ -94,7 +83,7 @@ export function Workspace() {
   const toast = useToastManager();
 
   const [draft, setDraft] = useState<WorkspaceFormValues>(() =>
-    cloneWorkspaceFormValues(defaultWorkspaceFormValues),
+    cloneWorkspaceFormValues(blankWorkspaceFormValues),
   );
   const [hydrated, setHydrated] = useState(false);
   const [saveStatus, setSaveStatus] = useState<"idle" | "saved">("idle");
@@ -169,16 +158,6 @@ export function Workspace() {
     }, 2200);
   }, []);
 
-  const activePresetId = findMatchingWorkspaceSamplePresetId(draft);
-
-  function handleLoadPreset(presetId: WorkspaceSamplePresetId) {
-    const preset = workspaceSamplePresets.find((item) => item.id === presetId);
-    if (preset) {
-      setDraft({ ...cloneWorkspaceFormValues(preset.values), rawText: undefined });
-    }
-    setFormError("");
-  }
-
   function handleResetBlank() {
     setDraft({ ...cloneWorkspaceFormValues(blankWorkspaceFormValues), rawText: undefined });
     setFormError("");
@@ -186,6 +165,8 @@ export function Workspace() {
 
   function handleNewProject() {
     if (isRunning) return;
+    setDraft({ ...cloneWorkspaceFormValues(blankWorkspaceFormValues), rawText: undefined });
+    setFormError("");
     setScreenplay(null);
     setOriginalToml("");
     setTomlText("");
@@ -195,6 +176,7 @@ export function Workspace() {
     setSelectedRelationId(null);
     setActivities([]);
     setActiveTab("script");
+    setInstruction("");
   }
 
   const handleImportTxt = useCallback(
@@ -261,7 +243,7 @@ export function Workspace() {
   ) {
     const targetDraft = options?.draftOverride ?? draft;
     if (!hasSourceContent(targetDraft)) {
-      setFormError("至少需要填写完整的 3 个章节，或导入 TXT 原文。");
+      setFormError("请先粘贴或导入小说原文。");
       return;
     }
 
@@ -471,7 +453,6 @@ export function Workspace() {
 
       <main className="flex min-h-0 flex-1 flex-col lg:overflow-hidden">
         <ResultPanel
-          activePresetId={activePresetId}
           activeTab={activeTab}
           activities={activities}
           draft={draft}
@@ -488,7 +469,6 @@ export function Workspace() {
           onInstructionChange={setInstruction}
           onScreenplayChange={handleScreenplayChange}
           onSelectEntity={setSelectedEntityId}
-          onSelectPreset={handleLoadPreset}
           onSelectRelation={setSelectedRelationId}
           onSelectScene={setSelectedSceneId}
           onStop={handleStop}
@@ -505,13 +485,11 @@ export function Workspace() {
       </main>
 
       <SourceDrawer
-        activePresetId={activePresetId}
         draft={draft}
         isRunning={isRunning}
         onClearRawText={handleClearRawText}
         onDraftChange={setDraft}
         onImportTxt={(file) => void handleImportTxt(file)}
-        onLoadPreset={handleLoadPreset}
         onOpenChange={setSourceDrawerOpen}
         onRegenerate={() => void runAgent("generate")}
         onResetBlank={handleResetBlank}
