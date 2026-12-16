@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="56" viewBox="0 0 240 56" fill="none" role="img" aria-label="ScriptForge">
+  <defs>
+    <clipPath id="sf-card-clip">
+      <rect x="0.5" y="0.5" width="239" height="55" rx="10.5"/>
+    </clipPath>
+
+    <linearGradient id="sf-icon-grad" x1="2" y1="2" x2="38" y2="33" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B5572"/>
+      <stop offset="55%" stop-color="#157F9E"/>
+      <stop offset="100%" stop-color="#35A7C8"/>
+    </linearGradient>
+
+    <radialGradient id="sf-right-glow" cx="226" cy="30" r="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1B85A6" stop-opacity="0.16"/>
+      <stop offset="58%" stop-color="#38A8C9" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="sf-wave-stroke" x1="164" y1="30" x2="240" y2="24" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2896B8" stop-opacity="0"/>
+      <stop offset="32%" stop-color="#1E87A8" stop-opacity="0.32"/>
+      <stop offset="72%" stop-color="#127291" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#0B5875" stop-opacity="0.92"/>
+    </linearGradient>
+
+    <linearGradient id="sf-wave-fill" x1="176" y1="18" x2="240" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2FA3C4" stop-opacity="0"/>
+      <stop offset="60%" stop-color="#1982A3" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#0E6B8A" stop-opacity="0.16"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Card background -->
+  <rect x="0.5" y="0.5" width="239" height="55" rx="10.5" fill="#FFFFFF"/>
+
+  <g clip-path="url(#sf-card-clip)">
+    <!-- Soft coastal aura on the right -->
+    <rect x="148" y="0" width="92" height="56" fill="url(#sf-right-glow)"/>
+
+    <!-- Flowing coastal wave / story-arc contour lines -->
+    <path d="M164 49 C182 47, 194 37, 208 24 C220 13, 230 12, 244 20 L244 58 L164 58 Z" fill="url(#sf-wave-fill)"/>
+
+    <g stroke="url(#sf-wave-stroke)" stroke-linecap="round" fill="none">
+      <path d="M164 46 C183 44, 195 33, 209 20 C220 10, 230 9, 243 17" stroke-width="1.35"/>
+      <path d="M166 49.5 C185 47.5, 197 37, 211 24.5 C222 15, 231 14, 243 21.5" stroke-width="1.2"/>
+      <path d="M168 53 C187 51, 199 41, 213 29 C223.5 20, 232 19, 243 26" stroke-width="1.1"/>
+      <path d="M171 56 C189 54, 201 45, 215 33.5 C225 25, 233 24.5, 243 30.5" stroke-width="1"/>
+      <path d="M175 58.5 C192 56.5, 204 49, 217 38.5 C226.5 30.5, 234 30, 243 35.5" stroke-width="0.95" opacity="0.82"/>
+      <path d="M180 60.5 C196 58.5, 207 52.5, 219.5 43.5 C228 36.5, 235 36, 243 40.5" stroke-width="0.85" opacity="0.65"/>
+      <path d="M186 62 C201 60, 211 55.5, 222.5 48.5 C230 42.5, 236 42, 243 45.5" stroke-width="0.75" opacity="0.48"/>
+    </g>
+  </g>
+
+  <!-- Crisp hairline card border -->
+  <rect x="0.5" y="0.5" width="239" height="55" rx="10.5" stroke="#E5E7EB" stroke-width="1"/>
+
+  <!-- Official ScriptForge ribbon mark -->
+  <g transform="translate(15 16.5) scale(0.68)">
+    <path fill="url(#sf-icon-grad)" d="M1 12 25 1h12l-9 6H17L1 15zM1 17l17-8h12L13 20H1zm2 5h13L39 10v8L15 33H3l14-9H3z"/>
+  </g>
+
+  <!-- ScriptForge wordmark -->
+  <text x="49" y="34.5" fill="#111827" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="18.5" font-weight="700" letter-spacing="-0.45">ScriptForge</text>
+</svg>

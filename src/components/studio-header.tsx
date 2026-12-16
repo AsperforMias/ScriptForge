@@ -1,0 +1,80 @@
+"use client";
+
+import { Button } from "@appica/ui-react/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@appica/ui-react/dropdown-menu";
+import { useTheme } from "@appica/ui-react/hooks/use-theme";
+import { Tabs, TabsList, TabsTrigger } from "@appica/ui-react/tabs";
+import { AdjustmentsHorizontal, Book, Dots, Download, Edit, FileDiff, FolderOpen, Message, Moon, Plus, Refresh, Sun } from "@appica/icons-react";
+import type { StudioTab } from "./result-panel";
+
+interface StudioHeaderProps {
+  title: string;
+  active: StudioTab;
+  hasSource: boolean;
+  hasScript: boolean;
+  hasOriginal: boolean;
+  running: boolean;
+  saved: "idle" | "saved" | "failed";
+  onTab: (tab: StudioTab) => void;
+  onOpen: () => void;
+  onExport: () => void;
+  onNew: () => void;
+  onReset: () => void;
+  onSettings: () => void;
+  onSource: () => void;
+  historyOpen: boolean;
+  onHistory: () => void;
+  onChapter?: () => void;
+  onBook?: () => void;
+  onLinked?: () => void;
+  resuming: boolean;
+}
+
+export function StudioHeader({ title, active, hasSource, hasScript, hasOriginal, running, saved, onTab, onNew, onOpen, onExport, onReset, onSettings, onSource,
+  historyOpen, onHistory, onChapter, onBook, onLinked, resuming }: StudioHeaderProps) {
+  const { resolvedTheme, setTheme } = useTheme();
+  const dark = resolvedTheme === "dark";
+  return <header className="studio-bar">
+    <div className="flex min-w-0 items-center gap-3">
+      <span className="wordmark" translate="no" aria-label="ScriptForge">
+        <svg aria-hidden="true" fill="currentColor" viewBox="0 0 40 34" width="36" height="32">
+          <path d="M1 12 25 1h12l-9 6H17L1 15zM1 17l17-8h12L13 20H1zm2 5h13L39 10v8L15 33H3l14-9H3z" />
+        </svg>
+        <span className={title ? "hidden xl:inline" : ""}>ScriptForge</span>
+      </span>
+      {title && <span className="truncate border-s border-border-strong ps-3 text-sm font-medium" title={title}>{title}</span>}
+    </div>
+    {hasScript && <div className="studio-tabs">
+      <Tabs size="sm" value={active} onValueChange={value => onTab(value as StudioTab)} variant="pill">
+        <TabsList aria-label="工作区视图">
+          {hasSource && <TabsTrigger value="source">原文</TabsTrigger>}
+          <TabsTrigger value="script">剧本</TabsTrigger>
+          <TabsTrigger value="graph">关系图谱</TabsTrigger>
+          <TabsTrigger value="text">文本</TabsTrigger>
+        </TabsList>
+      </Tabs>
+    </div>}
+    <div className="studio-actions">
+      {saved === "failed" && <span role="alert" className="text-xs text-error">未保存</span>}
+      {saved === "saved" && <span className="me-2 hidden text-xs text-foreground-muted xl:block">已保存</span>}
+      {title && <Button aria-label="对话与改动" title="对话与改动" aria-expanded={historyOpen} onClick={onHistory} size="sm" variant={historyOpen ? "soft" : "ghost"}><Message /><span className="hidden lg:inline">历史</span></Button>}
+      <Button className="open-file" aria-label="打开文件" title="打开小说或剧本" disabled={running} onClick={onOpen} size="sm" variant="ghost"><FolderOpen /><span className={title ? "hidden sm:inline" : ""}>{title ? "打开" : "打开文件"}</span></Button>
+      {hasScript && <Button aria-label="导出" title="导出剧本" disabled={running} onClick={onExport} size="sm" variant="outline"><Download /><span className="hidden sm:inline">导出</span></Button>}
+      <DropdownMenu>
+        <DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" aria-label="更多" title="更多" />}><Dots /></DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {onLinked && <DropdownMenuItem onClick={onLinked}><FileDiff />查看本章剧本</DropdownMenuItem>}
+          {onChapter && <DropdownMenuItem disabled={running} onClick={onChapter}><Book />改编本章</DropdownMenuItem>}
+          {onBook && <DropdownMenuItem disabled={running} onClick={onBook}><Book />{resuming ? "继续改编全书" : "改编全书"}</DropdownMenuItem>}
+          {(onLinked || onChapter || onBook) && <DropdownMenuSeparator />}
+          <DropdownMenuItem disabled={running} onClick={onSettings}><AdjustmentsHorizontal />改编设定</DropdownMenuItem>
+          {(hasScript || hasSource) && <DropdownMenuItem disabled={running} onClick={onSource}><Edit />{hasSource ? "编辑原文" : "补充原文"}</DropdownMenuItem>}
+          {hasOriginal && <DropdownMenuItem disabled={running} onClick={onReset}><Refresh />恢复初稿</DropdownMenuItem>}
+          <DropdownMenuItem onClick={() => setTheme(dark ? "light" : "dark")}>{dark ? <Sun /> : <Moon />}{dark ? "浅色模式" : "深色模式"}</DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem disabled={running} onClick={onNew}><Plus />新建作品</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  </header>;
+}

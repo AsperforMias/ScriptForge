@@ -1,0 +1,197 @@
+"use client";
+
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { BorderBeam } from "@appica/ui-react/border-beam";
+import { Button } from "@appica/ui-react/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@appica/ui-react/collapsible";
+import { GradientGlow } from "@appica/ui-react/gradient-glow";
+import { Input } from "@appica/ui-react/input";
+import { Loader } from "@appica/ui-react/loader";
+import { Tabs, TabsList, TabsTrigger } from "@appica/ui-react/tabs";
+import { Textarea } from "@appica/ui-react/textarea";
+import { ArrowBackUp, ArrowRight, ArrowUp, ChevronRight, FileDiff, PlayerStopFilled, Quote, X } from "@appica/icons-react";
+import type { AgentTarget, Revision } from "../types/api";
+import type { ConversationTurn } from "../features/workspace/storage";
+import type { ScreenplayDocument } from "../types/screenplay";
+import type { AgentRequest } from "../features/workspace/agent";
+import type { LiveOutput } from "../features/workspace/live-output";
+import { historyMatch } from "../lib/history";
+
+interface AgentPanelProps {
+  conversation: ConversationTurn[];
+  revisions: Revision[];
+  open: boolean;
+  setOpen: (value: boolean) => void;
+  doc: ScreenplayDocument | null;
+  scope: string;
+  pinned?: AgentTarget;
+  unpin: () => void;
+  focusRequest: number;
+  status: string;
+  stream: { id: number; text: string }[];
+  live: LiveOutput;
+  undoTurn?: number;
+  undo: () => void;
+  stop: () => void;
+  inspect: (id: string) => void;
+  submit: (request: AgentRequest) => void;
+  prompt: string;
+  onPrompt: (value: string) => void;
+}
+
+function Activity({ status, stream, live, pinned }: Pick<AgentPanelProps, "status" | "stream" | "live" | "pinned">) {
+  const { description, scenes, following, edit, answer } = useSyncExternalStore(live.subscribe, live.getSnapshot, live.getSnapshot);
+  const output = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const line = answer || edit?.text;
+  const scene = scenes?.at(-1);
+  useLayoutEffect(() => {
+    if (!line) follow.current = true;
+    if (output.current && follow.current) output.current.scrollTop = output.current.scrollHeight;
+  }, [line]);
+  return <div className="activity-strip">
+    {line ? <div className="live-text" ref={output} aria-label={answer ? "助手正在回答" : "修改预览"} onScroll={event => {
+      const el = event.currentTarget;
+      follow.current = el.scrollTop + el.clientHeight >= el.scrollHeight - 24;
+    }}>
+      {!answer && edit?.label && <span className="mb-1 block truncate text-xs text-foreground-muted">{edit.label}</span>}
+      <p>{line}</p>
+    </div> : !scene && <div className="activity-window" aria-hidden="true">
+      <div className="activity-scroll">
+        {stream.slice(-4).map(({ id, text }) => <div key={id}>{text}</div>)}
+      </div>
+    </div>}
+    <div className="live-status" role="status">
+      <Loader variant="dots" currentColor className="shrink-0 text-2xl" />
+      <span className="min-w-0 truncate">{description || status}</span>
+      {scene && !following ? <Button size="sm" variant="ghost" className="ms-auto shrink-0" onClick={() => live.follow(true)}>查看起草 <ArrowRight /></Button>
+        : pinned && !line && <span className="agent-context ms-auto max-w-[42%] shrink-0" title={pinned.label}>{pinned.label}</span>}
+    </div>
+  </div>;
+}
+
+function Timestamp({ time }: { time?: number }) {
+  if (!time) return null;
+  const date = new Date(time);
+  return <time dateTime={date.toISOString()} className="text-xs tabular-nums text-foreground-muted">{date.toLocaleString("zh-CN", { hour12: false })}</time>;
+}
+
+function Changes({ revision, searching }: { revision: Revision; searching: boolean }) {
+  return <Collapsible className="changes" defaultOpen={searching}>
+    <CollapsibleTrigger><FileDiff className="size-4 shrink-0" /><span className="truncate">{revision.changes[0].path}</span>
+      <span className="ms-auto shrink-0">{revision.changes.length} 处</span><ChevronRight className="size-4 shrink-0 transition-transform motion-reduce:transition-none" /></CollapsibleTrigger>
+    <CollapsibleContent>{revision.changes.map((change, index) => <div key={index} className="agent-revision space-y-1 border-t border-border-muted p-3 text-sm">
+      <p className="font-sans text-xs text-foreground-muted">{change.path}</p>
+      {change.before !== undefined && <del>{change.before || "（空）"}</del>}
+      {change.after !== undefined && <ins>{change.after || "（空）"}</ins>}
+    </div>)}</CollapsibleContent>
+  </Collapsible>;
+}
+
+function History({ conversation, revisions, doc, live, status, setOpen, undoTurn, undo, onPrompt, inspect }: AgentPanelProps) {
+  const { answer, description, edit } = useSyncExternalStore(live.subscribe, live.getSnapshot, live.getSnapshot);
+  const [tab, setTab] = useState(!conversation.length && revisions.length ? "changes" : "conversation");
+  const [query, setQuery] = useState("");
+  const log = useRef<HTMLDivElement>(null);
+  const follow = useRef(true);
+  const search = query.trim().toLowerCase();
+  const turns = conversation.flatMap((item, i) => historyMatch(item, search) ? [{ item, i }] : []);
+  const edits = revisions.flatMap((item, i) => historyMatch(item, search) ? [{ item, i }] : []);
+  const scenes = new Map(tab === "conversation" ? doc?.scenes.map(scene => [scene.id, scene]) : undefined);
+  useEffect(() => {
+    if (log.current && follow.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [tab, search, conversation, revisions, answer, description, edit]);
+  return <section className="agent-history sf-animate-in" aria-label="对话与改动">
+    <div className="flex shrink-0 items-center gap-2 border-b border-border-muted p-2">
+      <Tabs size="sm" value={tab} onValueChange={value => { follow.current = true; setTab(String(value)); }} variant="pill">
+        <TabsList aria-label="历史类型"><TabsTrigger value="conversation">对话{search && ` ${turns.length}`}</TabsTrigger><TabsTrigger value="changes">修改{search && ` ${edits.length}`}</TabsTrigger></TabsList>
+      </Tabs>
+      <Input type="search" aria-label="搜索历史" placeholder="搜索历史" value={query} onChange={event => { follow.current = true; setQuery(event.target.value); }} className="ms-auto h-8 min-w-0 max-w-60" />
+      <Button variant="ghost" size="icon-sm" aria-label="收起对话" onClick={() => setOpen(false)}><X /></Button>
+    </div>
+    <div className="agent-log" ref={log} role="log" aria-label={tab === "conversation" ? "对话记录" : "修改记录"} onScroll={event => {
+      const el = event.currentTarget;
+      follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 48;
+    }}>
+      {!(tab === "conversation" ? turns : edits).length && <p className="m-auto text-foreground-muted">{search ? "没有匹配的记录" : tab === "conversation" ? "还没有对话" : "还没有修改"}</p>}
+      {tab === "changes" ? edits.map(({ item, i }) => <section className="exchange" key={`edit-${i}-${!!search}`}>
+        <div className="flex items-baseline gap-2"><strong className="text-foreground-intense">{item.author === "user" ? "我" : "助手"}</strong><Timestamp time={item.time} /></div>
+        <p>{item.title}</p><Changes revision={item} searching={!!search} />
+      </section>) : turns.map(({ item: turn, i }) => <section className="exchange" key={i}>
+        <div className="agent-request"><span>{turn.scope}{turn.time && <> · <Timestamp time={turn.time} /></>}</span>{turn.excerpt && <blockquote>{turn.excerpt}</blockquote>}<p>{turn.request}</p></div>
+        {turn.actions.length > 0 && <Collapsible className="agent-steps" defaultOpen={!!search} key={String(!!search)}>
+          <CollapsibleTrigger><ChevronRight className="size-3.5 shrink-0 transition-transform motion-reduce:transition-none" />{turn.actions.length} 项操作</CollapsibleTrigger>
+          <CollapsibleContent><ol>{turn.actions.map((action, index) => <li key={index} data-failed={!action.ok || undefined}>
+            <span>{action.desc}{action.count && <span className="ms-1 text-xs text-foreground-muted">×{action.count}</span>}</span>
+            {action.detail && action.detail !== action.desc && <small>{action.detail}</small>}
+          </li>)}</ol></CollapsibleContent>
+        </Collapsible>}
+        {turn.reply && <p className={turn.state === "failed" ? "text-error-emphasis" : ""}>{turn.reply}</p>}
+        {turn.state === "running" && <p>{answer || edit?.text || description || status}</p>}
+        {turn.state === "reverted" && <p className="text-xs text-foreground-muted">已撤回本次改动</p>}
+        {turn.replacement !== undefined && <div className="agent-revision"><del>{turn.excerpt}</del><ins>{turn.replacement || "已删除"}</ins></div>}
+        {turn.sceneIds.length > 0 && turn.state !== "reverted" && doc && <Collapsible className="changes">
+          <CollapsibleTrigger><FileDiff className="size-4" />涉及 {turn.sceneIds.length} 场戏 <ChevronRight className="ms-auto size-4 transition-transform motion-reduce:transition-none" /></CollapsibleTrigger>
+          <CollapsibleContent>{turn.sceneIds.map(id => {
+            const scene = scenes.get(id);
+            return scene ? <button type="button" key={id} onClick={() => { setOpen(false); inspect(id); }}><span className="truncate">{scene.title}</span><ArrowRight className="size-3.5 shrink-0" /></button> : <span key={id} className="block p-2 text-foreground-muted">场景已移除</span>;
+          })}</CollapsibleContent>
+        </Collapsible>}
+        {!status && i === undoTurn && <Button className="self-start" size="sm" variant="ghost" onClick={undo}><ArrowBackUp />撤回本次改动</Button>}
+        {!status && (turn.state === "failed" || turn.state === "stopped") && turn.mode !== "adapt" && <Button className="self-start" variant="ghost" size="sm" onClick={() => {
+          onPrompt(turn.request); setOpen(false);
+        }}>重新编辑</Button>}
+      </section>)}
+    </div>
+  </section>;
+}
+
+export function AgentPanel(props: AgentPanelProps) {
+  const { conversation, open, setOpen, scope, pinned, unpin, focusRequest, status, stream, live, stop, submit, prompt, onPrompt } = props;
+  const box = useRef<HTMLTextAreaElement>(null);
+  const running = Boolean(status);
+  const latest = conversation.at(-1);
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    if (!focusRequest) return;
+    setOpen(false);
+    box.current?.focus({ preventScroll: true });
+  }, [focusRequest, setOpen]);
+  useEffect(() => {
+    if (wasRunning.current && !running && (latest?.state === "failed" || latest?.mode === "ask")) setOpen(true);
+    wasRunning.current = running;
+  }, [running, latest, setOpen]);
+  return <footer className="agent-dock" aria-label="编剧助手" data-running={running || undefined}
+    onKeyDown={event => { if (event.key === "Escape") { if (open) setOpen(false); else unpin(); } }}>
+    <div className="agent-column">
+      {open && <History {...props} />}
+      {running && !open && <Activity status={status} stream={stream} live={live} pinned={pinned} />}
+      {pinned && !running && <div className="agent-anchor" data-pinned>
+        <Quote className="size-3.5 shrink-0" /><span className="agent-context" title={scope}>{scope}</span>
+        <Button className="ms-auto" aria-label="取消引用" type="button" size="icon-sm" variant="ghost" onClick={unpin}><X /></Button>
+      </div>}
+      {pinned?.excerpt && !running && <blockquote className="agent-excerpt">{pinned.excerpt}</blockquote>}
+      <GradientGlow reveal={running} blur="md" from="var(--chart-1)" via="var(--chart-4)" to="var(--print)" className="composer-glow rounded-2xl">
+        <BorderBeam className="rounded-2xl" reveal={running} color="var(--chart-4)" length={27} thickness={2} speed={3}>
+          <form className="agent-composer" onSubmit={event => {
+            event.preventDefault();
+            if (!running && prompt.trim()) submit({ kind: "auto", instruction: prompt.trim() });
+          }}>
+            <div className="flex items-end gap-1">
+              <Textarea aria-label="发给编剧助手" ref={box} className="field-sizing-content min-w-0 flex-1" name="prompt" rows={1} value={prompt}
+                autoComplete="off" onChange={event => onPrompt(event.target.value)}
+                placeholder={running ? "可以先写下下一条要求…" : pinned ? "这里想怎么改？" : "提问、改编，或选中文字交给助手…"}
+                onKeyDown={event => {
+                  if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault(); event.currentTarget.form?.requestSubmit();
+                  }
+                }} />
+              {running ? <Button key="stop" size="icon-sm" type="button" aria-label="停止" title="停止" onClick={stop}><PlayerStopFilled /></Button>
+                : prompt.trim() && <Button key="send" type="submit" size="icon-sm" aria-label="发送" title="发送"><ArrowUp /></Button>}
+            </div>
+          </form>
+        </BorderBeam>
+      </GradientGlow>
+    </div>
+  </footer>;
+}

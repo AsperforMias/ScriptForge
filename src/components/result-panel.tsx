@@ -1,0 +1,61 @@
+"use client";
+
+import dynamic from "next/dynamic";
+import { useState } from "react";
+import { CopyButton } from "@appica/ui-react/copy-button";
+import { Textarea } from "@appica/ui-react/textarea";
+import type { ScreenplayDocument } from "../types/screenplay";
+import type { AgentTarget, TouchedTarget } from "../types/api";
+import { getEntityLabel } from "../lib/screenplay-helpers";
+import { ScriptStudio } from "./script-studio";
+
+const StoryGraph = dynamic(() => import("./story-graph").then(m => m.StoryGraph));
+export type StudioTab = "source" | "script" | "graph" | "text";
+
+interface ResultPanelProps {
+  screenplay: ScreenplayDocument;
+  active: StudioTab;
+  onTab: (tab: StudioTab) => void;
+  onReadChapter?: (index: number, quote?: string) => void;
+  text: string;
+  textError: string;
+  onText: (text: string) => void;
+  selected: string | null;
+  onSelect: (id: string | null) => void;
+  chapter: number;
+  writing: boolean;
+  touched?: TouchedTarget;
+  onChange: (doc: ScreenplayDocument) => void;
+  onGraph: (target?: AgentTarget) => void;
+}
+
+export function ResultPanel({ screenplay, active, onTab, onReadChapter, text, textError, onText, selected, onSelect, chapter, writing, touched, onChange, onGraph }: ResultPanelProps) {
+  const [entity, setEntity] = useState<string | null>(null);
+  const [relation, setRelation] = useState<string | null>(null);
+  function chooseEntity(id: string | null) {
+    setEntity(id);
+    if (id) setRelation(null);
+    onGraph(id ? { kind: "entity", id, label: getEntityLabel(screenplay.entities, id) } : undefined);
+  }
+  function chooseRelation(id: string | null) {
+    setRelation(id);
+    if (id) setEntity(null);
+    const rel = screenplay.relations.find(r => r.id === id);
+    onGraph(rel ? { kind: "relation", id: rel.id, label: `${getEntityLabel(screenplay.entities, rel.from)} · ${rel.type} · ${getEntityLabel(screenplay.entities, rel.to)}` } : undefined);
+  }
+  return <div className="result-room">
+    {active === "script" ? <ScriptStudio screenplay={screenplay} selectedSceneId={selected} onSelectScene={onSelect} onChange={onChange} touched={touched}
+      chapter={chapter} onReadChapter={onReadChapter} onInspectEntity={id => { chooseEntity(id); onTab("graph"); }} />
+    : active === "graph" ? <StoryGraph screenplay={screenplay} selectedEntityId={entity} selectedRelationId={relation}
+      onSelectEntity={chooseEntity} onSelectRelation={chooseRelation} onChange={onChange} touched={touched}
+      onJumpToScene={id => { onSelect(id); onTab("script"); }} />
+    : <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col gap-3 px-4 py-5">
+      <div className="flex items-center justify-between">
+        <h1 className="book-type text-xl font-semibold text-foreground-intense">剧本文本</h1>
+        <CopyButton copiedLabel="已复制" label="复制" size="sm" value={text} variant="ghost">复制</CopyButton>
+      </div>
+      {textError && <p className="text-sm text-error" role="alert">{textError}</p>}
+      <Textarea className="min-h-0 flex-1 resize-none bg-background px-5 py-4 font-mono text-sm leading-7" aria-label="整份剧本文本" readOnly={writing} spellCheck={false} value={text} onChange={event => onText(event.target.value)} />
+    </div>}
+  </div>;
+}

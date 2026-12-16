@@ -13,28 +13,15 @@
 *.log
 logs/
 
-# Go
-bin/
-coverage.out
-*.test
-vendor/
-backend/api
-
-# Python
-__pycache__/
-*.pyc
-.pytest_cache/
-.mypy_cache/
-.venv/
-venv/
-
-# Node / frontend
+# Next.js / Node
 node_modules/
 dist/
 build/
 .next/
 .nuxt/
 coverage/
+next-env.d.ts
+*.tsbuildinfo
 
 # Runtime data
 tmp/
