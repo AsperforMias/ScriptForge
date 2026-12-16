@@ -1,37 +1,31 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { FormProvider, useForm, useWatch } from "react-hook-form";
-import { ChapterList } from "./input/chapter-list";
-import { SourceForm } from "./input/source-form";
-import { ExportActions } from "./result/export-actions";
-import { ScreenplaySummary } from "./result/screenplay-summary";
-import { TomlEditor } from "./result/toml-editor";
-import { mapDraftToGenerateRequest } from "../features/workspace/mapper";
+import { useEffect, useState } from "react";
+import { BackgroundPattern } from "@appica/ui-react/background-pattern";
+import { Robot } from "@appica/icons-react";
 import {
+  blankWorkspaceFormValues,
   cloneWorkspaceFormValues,
   defaultWorkspaceFormValues,
   findMatchingWorkspaceSamplePresetId,
   type WorkspaceFormValues,
   type WorkspaceSamplePresetId,
   workspaceSamplePresets,
-  blankWorkspaceFormValues,
 } from "../features/workspace/form";
+import { mapDraftToGenerateRequest } from "../features/workspace/mapper";
 import { downloadTextFile } from "../lib/download";
 import { getErrorMessage } from "../lib/format";
 import { screenplayToToml, tomlToScreenplay } from "../lib/formats";
 import { generateScreenplay } from "../lib/http";
-import type { AgentTrace } from "../types/api";
 import type { ScreenplayDocument } from "../types/screenplay";
+import { NovelPanel } from "./novel-panel";
+import { ResultPanel, type Notice } from "./result-panel";
 
-type ResultNoticeTone = "info" | "success" | "error";
-type ResultTab = "toml" | "summary";
-
-const WORKSPACE_STORAGE_KEY = "scriptforge:workspace:v1";
+const STORAGE_KEY = "scriptforge:workspace:v2";
 
 interface StoredWorkspace {
-  formValues: WorkspaceFormValues;
-  originalTomlText: string;
+  draft: WorkspaceFormValues;
+  originalToml: string;
   tomlText: string;
 }
 
@@ -39,18 +33,32 @@ function loadStoredWorkspace(): StoredWorkspace | null {
   if (typeof window === "undefined") {
     return null;
   }
-  const raw = window.localStorage.getItem(WORKSPACE_STORAGE_KEY);
+  const raw = window.localStorage.getItem(STORAGE_KEY);
   if (!raw) {
     return null;
   }
   try {
     const parsed = JSON.parse(raw) as Partial<StoredWorkspace> | null;
-    if (!parsed || typeof parsed !== "object" || !parsed.formValues || !Array.isArray(parsed.formValues.chapters)) {
+    if (!parsed || typeof parsed !== "object" || !parsed.draft || !Array.isArray(parsed.draft.chapters)) {
       return null;
     }
+    const base = cloneWorkspaceFormValues(defaultWorkspaceFormValues);
+    const rawDraft = parsed.draft as Partial<WorkspaceFormValues>;
+    const rawChapters = Array.isArray(rawDraft.chapters) ? rawDraft.chapters : [];
+    const draft: WorkspaceFormValues = {
+      title: typeof rawDraft.title === "string" ? rawDraft.title : base.title,
+      author: typeof rawDraft.author === "string" ? rawDraft.author : base.author,
+      style: typeof rawDraft.style === "string" ? rawDraft.style : base.style,
+      audience: typeof rawDraft.audience === "string" ? rawDraft.audience : base.audience,
+      notesText: typeof rawDraft.notesText === "string" ? rawDraft.notesText : base.notesText,
+      chapters: rawChapters.map((chapter) => ({
+        title: typeof chapter?.title === "string" ? chapter.title : "",
+        content: typeof chapter?.content === "string" ? chapter.content : "",
+      })),
+    };
     return {
-      formValues: parsed.formValues,
-      originalTomlText: typeof parsed.originalTomlText === "string" ? parsed.originalTomlText : "",
+      draft,
+      originalToml: typeof parsed.originalToml === "string" ? parsed.originalToml : "",
       tomlText: typeof parsed.tomlText === "string" ? parsed.tomlText : "",
     };
   } catch {
@@ -58,43 +66,35 @@ function loadStoredWorkspace(): StoredWorkspace | null {
   }
 }
 
-function hasAtLeastThreeCompleteChapters(values: WorkspaceFormValues) {
-  const completeChapters = values.chapters.filter(
-    (chapter) => chapter.title.trim().length > 0 && chapter.content.trim().length > 0,
+function hasAtLeastThreeCompleteChapters(draft: WorkspaceFormValues) {
+  return (
+    draft.chapters.filter((chapter) => chapter.title.trim().length > 0 && chapter.content.trim().length > 0)
+      .length >= 3
   );
-  return completeChapters.length >= 3;
 }
 
 export function Workspace() {
-  const initialFormValues = cloneWorkspaceFormValues(defaultWorkspaceFormValues);
-  const form = useForm<WorkspaceFormValues>({ defaultValues: initialFormValues });
-  const watchedValues = useWatch({ control: form.control, defaultValue: initialFormValues });
-  const activeSamplePresetId = findMatchingWorkspaceSamplePresetId(
-    watchedValues as WorkspaceFormValues,
+  const [draft, setDraft] = useState<WorkspaceFormValues>(() =>
+    cloneWorkspaceFormValues(defaultWorkspaceFormValues),
   );
   const [hydrated, setHydrated] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<"idle" | "saved">("idle");
   const [screenplay, setScreenplay] = useState<ScreenplayDocument | null>(null);
-  const [originalTomlText, setOriginalTomlText] = useState("");
-  const [editedTomlText, setEditedTomlText] = useState("");
+  const [originalToml, setOriginalToml] = useState("");
+  const [tomlText, setTomlText] = useState("");
   const [tomlError, setTomlError] = useState("");
-  const [isGenerating, setIsGenerating] = useState(false);
   const [instruction, setInstruction] = useState("");
-  const [agentTrace, setAgentTrace] = useState<AgentTrace | null>(null);
+  const [isRunning, setIsRunning] = useState(false);
+  const [runKind, setRunKind] = useState<"generate" | "continue" | null>(null);
   const [formError, setFormError] = useState("");
-  const [resultError, setResultError] = useState("");
-  const [resultTab, setResultTab] = useState<ResultTab>("toml");
-  const [resultNotice, setResultNotice] = useState<{
-    tone: ResultNoticeTone;
-    title: string;
-    description: string;
-  } | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
 
   useEffect(() => {
     const stored = loadStoredWorkspace();
     if (stored) {
-      form.reset(cloneWorkspaceFormValues(stored.formValues));
-      setOriginalTomlText(stored.originalTomlText);
-      setEditedTomlText(stored.tomlText);
+      setDraft(stored.draft);
+      setOriginalToml(stored.originalToml);
+      setTomlText(stored.tomlText);
       if (stored.tomlText.trim()) {
         try {
           setScreenplay(tomlToScreenplay(stored.tomlText));
@@ -104,47 +104,51 @@ export function Workspace() {
       }
     }
     setHydrated(true);
-  }, [form]);
+  }, []);
 
   useEffect(() => {
     if (!hydrated) {
       return;
     }
+    setSaveStatus("idle");
     const timer = window.setTimeout(() => {
-      const payload: StoredWorkspace = {
-        formValues: watchedValues as WorkspaceFormValues,
-        originalTomlText,
-        tomlText: editedTomlText,
-      };
-      window.localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(payload));
-    }, 200);
+      const payload: StoredWorkspace = { draft, originalToml, tomlText };
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      setSaveStatus("saved");
+    }, 300);
     return () => window.clearTimeout(timer);
-  }, [hydrated, watchedValues, originalTomlText, editedTomlText]);
+  }, [hydrated, draft, originalToml, tomlText]);
 
-  const hasEditedChanges = Boolean(originalTomlText) && editedTomlText !== originalTomlText;
-  const hasResult = useMemo(() => editedTomlText.trim().length > 0, [editedTomlText]);
+  const activePresetId = findMatchingWorkspaceSamplePresetId(draft);
 
-  async function startGeneration(
-    values: WorkspaceFormValues,
-    options?: { project?: ScreenplayDocument; instruction?: string; continue?: boolean },
-  ) {
+  function handleLoadPreset(presetId: WorkspaceSamplePresetId) {
+    const preset = workspaceSamplePresets.find((item) => item.id === presetId);
+    if (preset) {
+      setDraft(cloneWorkspaceFormValues(preset.values));
+    }
     setFormError("");
-    setResultError("");
+  }
 
-    if (!hasAtLeastThreeCompleteChapters(values)) {
-      setFormError("至少需要填写完整的 3 个章节后才能开始生成。");
+  function handleResetBlank() {
+    setDraft(cloneWorkspaceFormValues(blankWorkspaceFormValues));
+    setFormError("");
+  }
+
+  async function runAgent(
+    kind: "generate" | "continue",
+    options?: { project?: ScreenplayDocument; instruction?: string },
+  ) {
+    if (!hasAtLeastThreeCompleteChapters(draft)) {
+      setFormError("至少需要填写完整的 3 个章节（标题和正文）后才能开始。");
       return;
     }
-
-    setIsGenerating(true);
-    setResultNotice({
-      tone: "info",
-      title: options?.continue ? "Agent 正在继续修改" : "Agent 正在工作",
-      description: "Agent 会反复读取原文、调用工具修改工程并校验对齐，请稍候。",
-    });
+    setFormError("");
+    setNotice(null);
+    setIsRunning(true);
+    setRunKind(kind);
 
     try {
-      const payload = mapDraftToGenerateRequest(values);
+      const payload = mapDraftToGenerateRequest(draft);
       if (options?.project) {
         payload.project = options.project;
       }
@@ -152,293 +156,164 @@ export function Workspace() {
         payload.instruction = options.instruction.trim();
       }
       const response = await generateScreenplay(payload);
-      const tomlText = screenplayToToml(response.screenplay);
+      const nextToml = screenplayToToml(response.screenplay);
       setScreenplay(response.screenplay);
-      setOriginalTomlText(tomlText);
-      setEditedTomlText(tomlText);
+      setOriginalToml(nextToml);
+      setTomlText(nextToml);
       setTomlError("");
-      setAgentTrace(response.agent);
-      setResultTab("summary");
-      if (options?.continue) {
+      if (kind === "continue") {
         setInstruction("");
       }
-      setResultNotice({
+      setNotice({
         tone: "success",
-        title: options?.continue ? "Agent 已继续修改完成" : "已生成剧本初稿",
-        description: `Agent 运行 ${response.agent.turns} 轮，执行 ${response.agent.toolCalls} 次工具调用。结果已自动暂存到此浏览器。`,
+        title: kind === "continue" ? "修改已完成" : "剧本初稿已生成",
       });
     } catch (error) {
-      const message = getErrorMessage(error);
-      setResultError(message);
-      setResultNotice({
-        tone: "error",
-        title: "生成失败",
-        description: message,
-      });
+      setNotice({ tone: "error", title: "生成失败", description: getErrorMessage(error) });
     } finally {
-      setIsGenerating(false);
+      setIsRunning(false);
+      setRunKind(null);
     }
   }
 
-  function handleSubmit(values: WorkspaceFormValues) {
-    void startGeneration(values);
+  function handleGenerate() {
+    void runAgent("generate");
   }
 
   function handleRegenerate() {
-    void startGeneration(form.getValues());
+    void runAgent("generate");
   }
 
   function handleContinue() {
     if (!screenplay) {
       return;
     }
-    void startGeneration(form.getValues(), {
-      project: screenplay,
-      instruction,
-      continue: true,
-    });
+    void runAgent("continue", { project: screenplay, instruction });
   }
 
-  function handleLoadSample(presetId: WorkspaceSamplePresetId) {
-    const preset = workspaceSamplePresets.find((item) => item.id === presetId);
-    form.reset(cloneWorkspaceFormValues(preset?.values ?? defaultWorkspaceFormValues));
-    setFormError("");
+  function handleScreenplayChange(next: ScreenplayDocument) {
+    setScreenplay(next);
+    setTomlText(screenplayToToml(next));
+    setTomlError("");
   }
 
-  function handleResetToBlank() {
-    form.reset(cloneWorkspaceFormValues(blankWorkspaceFormValues));
-    setFormError("");
-  }
-
-  function handleTomlChange(nextValue: string) {
-    setEditedTomlText(nextValue);
-    if (!nextValue.trim()) {
+  function handleTomlChange(value: string) {
+    setTomlText(value);
+    if (!value.trim()) {
       setTomlError("");
       setScreenplay(null);
       return;
     }
     try {
-      setScreenplay(tomlToScreenplay(nextValue));
+      setScreenplay(tomlToScreenplay(value));
       setTomlError("");
     } catch (error) {
       setTomlError(getErrorMessage(error));
     }
   }
 
-  function handleResetToml() {
-    setEditedTomlText(originalTomlText);
-    setTomlError("");
-    try {
-      setScreenplay(tomlToScreenplay(originalTomlText));
-    } catch {
-      setScreenplay(null);
-    }
-    setResultNotice({
-      tone: "info",
-      title: "已恢复生成初稿",
-      description: "当前编辑区已经放弃本地修改，并重新对齐到本次生成的 TOML 初稿。",
-    });
-  }
-
-  function handleExportToml() {
-    if (!editedTomlText.trim()) {
-      return;
-    }
-    try {
-      tomlToScreenplay(editedTomlText);
-    } catch (error) {
-      setResultNotice({
-        tone: "error",
-        title: "TOML 导出失败",
-        description: `当前 TOML 无法解析：${getErrorMessage(error)}`,
-      });
-      return;
-    }
-    downloadTextFile("screenplay.toml", editedTomlText);
-    setResultNotice({
-      tone: "success",
-      title: "已导出当前 TOML",
-      description: hasEditedChanges ? "本次导出包含你在页面中的本地修改。" : "本次导出与生成初稿一致。",
-    });
-  }
-
   async function handleImportToml(file: File) {
     try {
       const text = await file.text();
       const parsed = tomlToScreenplay(text);
-      setEditedTomlText(text);
+      setTomlText(text);
       setScreenplay(parsed);
       setTomlError("");
-      setResultError("");
-      setResultTab("toml");
-      setResultNotice({
-        tone: "success",
-        title: "已导入 TOML",
-        description: `已载入 ${file.name}，内容也会自动暂存到此浏览器。`,
-      });
+      setNotice({ tone: "success", title: "已导入" });
     } catch (error) {
-      setResultNotice({
-        tone: "error",
-        title: "导入失败",
-        description: `${file.name} 无法解析：${getErrorMessage(error)}`,
-      });
+      setNotice({ tone: "error", title: "导入失败", description: `${file.name} 无法解析：${getErrorMessage(error)}` });
     }
   }
 
-  async function handleCopyCurrentToml() {
-    if (!editedTomlText.trim()) {
+  function handleExportToml() {
+    if (!tomlText.trim()) {
       return;
     }
-
     try {
-      await navigator.clipboard.writeText(editedTomlText);
-      setResultNotice({
-        tone: "success",
-        title: "已复制当前 TOML",
-        description: hasEditedChanges ? "复制内容包含你当前的本地修改。" : "复制内容与生成初稿一致。",
-      });
+      tomlToScreenplay(tomlText);
     } catch (error) {
-      setResultNotice({
-        tone: "error",
-        title: "复制失败",
-        description: getErrorMessage(error),
-      });
+      setNotice({ tone: "error", title: "导出失败", description: `当前文本无法解析：${getErrorMessage(error)}` });
+      return;
     }
+    downloadTextFile("screenplay.toml", tomlText);
+    setNotice({ tone: "success", title: "已导出" });
+  }
+
+  async function handleCopyToml() {
+    try {
+      await navigator.clipboard.writeText(tomlText);
+      setNotice({ tone: "success", title: "已复制" });
+    } catch (error) {
+      setNotice({ tone: "error", title: "复制失败", description: getErrorMessage(error) });
+    }
+  }
+
+  function handleReset() {
+    if (!originalToml) {
+      return;
+    }
+    setTomlText(originalToml);
+    setTomlError("");
+    try {
+      setScreenplay(tomlToScreenplay(originalToml));
+    } catch {
+      setScreenplay(null);
+    }
+    setNotice({ tone: "info", title: "已恢复初稿" });
   }
 
   return (
-    <main className="workspace-shell">
-      <section className="page-intro">
-        <p className="eyebrow">ScriptForge</p>
-        <div className="page-intro__heading">
-          <div>
-            <h1>ScriptForge 剧本改编工作台</h1>
-            <p>
-              把 3 章以上的小说文本整理成可继续打磨的剧本初稿。左侧输入原文与改编要求，右侧查看结果、用 TOML 编辑、摘要浏览并导出。
-            </p>
-          </div>
-          <div className="page-intro__aside">
-            <span>支持多章节小说输入与改编要求整理</span>
-            <span>内置三组示例，也可直接切到空白手工输入</span>
-            <span>工作区和初稿自动暂存到此浏览器</span>
-          </div>
-        </div>
-      </section>
-
-      <section className="workspace-grid" aria-label="ScriptForge workspace">
-        <FormProvider {...form}>
-          <form className="panel panel--input" onSubmit={form.handleSubmit(handleSubmit)}>
-            <div className="panel__header">
-              <div>
-                <p className="panel__eyebrow">输入区</p>
-                <h2>创作素材台</h2>
-              </div>
-              <span className="panel__badge">至少 3 章</span>
-            </div>
-            <SourceForm
-              activePresetId={activeSamplePresetId}
-              onLoadSample={handleLoadSample}
-              onResetToBlank={handleResetToBlank}
-            />
-            <ChapterList />
-            {formError ? <p className="inline-error">{formError}</p> : null}
-            <div className="submit-panel">
-              <p className="inline-note">确认章节内容与改编方向后即可开始生成，完成后右侧会显示可编辑初稿。</p>
-              <button className="primary-button primary-button--full" disabled={isGenerating} type="submit">
-                {isGenerating ? "正在生成..." : "生成剧本初稿"}
-              </button>
-            </div>
-          </form>
-        </FormProvider>
-
-        <div className="panel panel--result">
-          <div className="panel__header">
-            <div>
-              <h2>生成结果</h2>
-            </div>
-            <span className="panel__badge panel__badge--accent">
-              {isGenerating ? "生成中" : screenplay ? "初稿已就绪" : "可编辑初稿"}
+    <BackgroundPattern variant="dots" cellSize={18} className="min-h-screen bg-background-subtle">
+      <header className="sticky top-0 z-30 border-b border-border-muted bg-background-soft backdrop-blur-xl">
+        <div className="mx-auto flex h-14 max-w-screen-2xl items-center justify-between gap-4 px-4 lg:px-6">
+          <div className="flex items-center gap-3">
+            <span className="flex size-8 items-center justify-center rounded-xl bg-primary text-primary-foreground">
+              <Robot className="size-4" />
             </span>
+            <span className="text-base font-semibold tracking-tight">ScriptForge</span>
           </div>
-          {screenplay && !isGenerating ? (
-            <div className="status-notice status-notice--info">
-              <strong>本次生成已完成</strong>
-              <p>
-                {agentTrace
-                  ? `Agent 运行 ${agentTrace.turns} 轮，执行 ${agentTrace.toolCalls} 次工具调用。${agentTrace.summary ? `说明：${agentTrace.summary}` : ""}`
-                  : "内容已从浏览器暂存恢复；可以继续让 Agent 修改，或调整左侧素材重新生成。"}
-              </p>
-              <div className="agent-iterate">
-                <label className="field">
-                  <span>让 Agent 继续修改</span>
-                  <input
-                    className="text-input"
-                    onChange={(event) => setInstruction(event.target.value)}
-                    placeholder="例如：把第三场拆成两场，并统一人物称呼"
-                    type="text"
-                    value={instruction}
-                  />
-                </label>
-                <div className="action-row">
-                  <button className="secondary-button" onClick={handleContinue} type="button">
-                    继续迭代
-                  </button>
-                  <button className="secondary-button" onClick={handleRegenerate} type="button">
-                    重新生成
-                  </button>
-                </div>
-              </div>
-            </div>
-          ) : null}
-          <ExportActions
-            canExport={hasResult}
-            canReset={Boolean(originalTomlText)}
-            hasEditedChanges={hasEditedChanges}
-            notice={resultNotice}
-            onCopyCurrent={handleCopyCurrentToml}
-            onDownloadToml={handleExportToml}
-            onImportToml={(file) => void handleImportToml(file)}
-            onReset={handleResetToml}
-          />
-          <div className="tab-row" role="tablist" aria-label="结果视图">
-            <button
-              aria-selected={resultTab === "toml"}
-              className={`tab-button${resultTab === "toml" ? " tab-button--active" : ""}`}
-              onClick={() => setResultTab("toml")}
-              role="tab"
-              type="button"
-            >
-              TOML 编辑
-            </button>
-            <button
-              aria-selected={resultTab === "summary"}
-              className={`tab-button${resultTab === "summary" ? " tab-button--active" : ""}`}
-              onClick={() => setResultTab("summary")}
-              role="tab"
-              type="button"
-            >
-              结构化摘要
-            </button>
+          <div aria-live="polite" className="flex items-center gap-2 text-xs text-foreground-muted">
+            <span
+              className={`size-1.5 rounded-full ${
+                saveStatus === "saved" ? "bg-success" : "bg-foreground-subtle"
+              }`}
+            />
+            {saveStatus === "saved" ? "已保存" : hydrated ? "保存中…" : "载入中…"}
           </div>
-          {resultTab === "toml" ? (
-            <TomlEditor
-              errorMessage={resultError}
-              hasEditedChanges={hasEditedChanges}
-              isLoading={isGenerating}
-              onChange={handleTomlChange}
-              originalTomlText={originalTomlText}
-              parseError={tomlError}
-              tomlText={editedTomlText}
-            />
-          ) : (
-            <ScreenplaySummary
-              errorMessage={resultError}
-              isLoading={isGenerating}
-              screenplay={screenplay}
-            />
-          )}
         </div>
-      </section>
-    </main>
+      </header>
+
+      <main className="mx-auto grid max-w-screen-2xl grid-cols-1 gap-5 px-4 py-5 lg:grid-cols-[400px_minmax(0,1fr)] lg:px-6">
+        <NovelPanel
+          activePresetId={activePresetId}
+          draft={draft}
+          error={formError}
+          isRunning={isRunning}
+          onDraftChange={setDraft}
+          onGenerate={handleGenerate}
+          onLoadPreset={handleLoadPreset}
+          onResetBlank={handleResetBlank}
+        />
+        <ResultPanel
+          instruction={instruction}
+          isRunning={isRunning}
+          notice={notice}
+          onContinue={handleContinue}
+          onCopyToml={handleCopyToml}
+          onExportToml={handleExportToml}
+          onImportToml={(file) => void handleImportToml(file)}
+          onInstructionChange={setInstruction}
+          onRegenerate={handleRegenerate}
+          onReset={handleReset}
+          onScreenplayChange={handleScreenplayChange}
+          onTomlChange={handleTomlChange}
+          originalToml={originalToml}
+          runKind={runKind}
+          screenplay={screenplay}
+          tomlError={tomlError}
+          tomlText={tomlText}
+        />
+      </main>
+    </BackgroundPattern>
   );
 }

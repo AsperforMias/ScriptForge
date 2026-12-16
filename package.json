@@ -8,12 +8,17 @@
     "start": "next start"
   },
   "dependencies": {
+    "@appica/icons-react": "^1.0.0",
+    "@appica/ui-react": "^1.6.0",
+    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@tailwindcss/postcss": "^4.3.5",
     "agent-loop-dsl": "github:mizorewww/agent-loop-dsl",
     "next": "^16.5.2",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "react-hook-form": "^7.57.0",
-    "smol-toml": "^1.9.1"
+    "smol-toml": "^1.9.1",
+    "tailwindcss": "^4.3.5"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
